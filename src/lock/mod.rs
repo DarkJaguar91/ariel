@@ -8,6 +8,7 @@
 //! date and a password box. The password is checked with PAM.
 
 mod auth;
+mod preloaded;
 
 use crate::config::{self, Config};
 use crate::theme;
@@ -34,7 +35,8 @@ struct Lock {
     checking: bool,
     error: Option<String>,
     now: DateTime<Local>,
-    background: Option<PathBuf>,
+    /// One handle shared by every output, so it's decoded from disk once.
+    background: Option<image::Handle>,
 }
 
 #[to_session_message]
@@ -61,7 +63,7 @@ impl Lock {
                 checking: false,
                 error: None,
                 now: Local::now(),
-                background,
+                background: background.map(image::Handle::from_path),
             },
             Task::none(),
         )
@@ -167,12 +169,8 @@ impl Lock {
             }
         })];
         if let Some(bg) = &self.background {
-            layers = layers.push(
-                image(image::Handle::from_path(bg))
-                    .content_fit(ContentFit::Cover)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            );
+            let inner = image(bg.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill);
+            layers = layers.push(preloaded::Preloaded::new(bg.clone(), inner));
         }
         layers
             .push(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| {

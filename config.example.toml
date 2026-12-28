@@ -14,9 +14,9 @@ spacing = 12            # space between widgets in a section
 # (button that opens the app launcher). Status widgets hide themselves when there's nothing to show
 # (no battery, service not running), and their backends only run while
 # they're in the bar.
-left = ["workspaces"]
+left = ["launcher", "workspaces"]
 center = ["clock"]
-right = []              # e.g. ["control-center", "performance", "network", "bluetooth", "sound", "battery"]
+right = ["performance", "network", "bluetooth", "sound", "battery", "control-center"]
 
 [colors]                # "#rrggbb" or "#rrggbbaa"
 background = "#1a1b26eb"

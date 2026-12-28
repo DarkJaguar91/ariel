@@ -54,9 +54,16 @@ impl Default for Bar {
             height: 32,
             padding: 8,
             spacing: 12,
-            left: vec![Kind::Workspaces],
+            left: vec![Kind::Launcher, Kind::Workspaces],
             center: vec![Kind::Clock],
-            right: vec![],
+            right: vec![
+                Kind::Performance,
+                Kind::Network,
+                Kind::Bluetooth,
+                Kind::Sound,
+                Kind::Battery,
+                Kind::ControlCenter,
+            ],
         }
     }
 }
