@@ -1,9 +1,13 @@
-//! The bar: its layer-shell surface and how widgets are arranged in it.
+//! The bar: its layer-shell surface, how widgets are arranged in it, and
+//! the widgets themselves (`widgets/`). Other surfaces that grow widgets
+//! (lock screen, desktop) get their own `widgets/` folder, not this one.
+
+pub mod widgets;
 
 use crate::app::{App, Message};
 use crate::config::{Config, Position};
 use crate::theme;
-use crate::widgets::Kind;
+use widgets::Kind;
 use iced::alignment::Horizontal;
 use iced::widget::{container, row};
 use iced::{Alignment, Element, Length};

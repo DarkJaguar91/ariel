@@ -22,7 +22,14 @@ src/
 ├── main.rs            entry: load config, start iced_layershell daemon (StartMode::Background)
 ├── app.rs             top-level state + Message; routes messages; one bar surface per output
 ├── theme.rs           config colours/font -> iced styling (label(), pill(), iced_theme())
-├── bar/mod.rs         bar layer-shell surface settings + left/center/right layout
+├── bar/               the top bar
+│   ├── mod.rs         layer-shell surface settings + left/center/right layout
+│   └── widgets/       one file per bar widget
+│       ├── mod.rs     Kind enum (widget names used in config)
+│       ├── clock.rs, workspaces.rs, launcher_button.rs
+│       ├── battery.rs, sound.rs, network.rs, bluetooth.rs, performance.rs
+│       ├── recording.rs   red dot + timer while recording (hidden otherwise), click stops
+│       └── control_center.rs  bar button; the panel is in src/control_center/
 ├── config/
 │   ├── mod.rs         Config structs, defaults, load(), path()
 │   ├── watch.rs       inotify watcher on the config DIRECTORY -> reload events
@@ -63,19 +70,13 @@ src/
 │   ├── wifi.rs        NetworkManager wifi: APs (deduped by SSID), saved profiles, connect/disconnect/forget/scan; runs only while the tab is open
 │   ├── sound.rs       PulseAudio: outputs, inputs, app streams as one `Audio` snapshot (libpulse, own thread)
 │   └── performance.rs /proc/stat, /proc/meminfo, hwmon temps
-└── widgets/           one file per bar widget
-    ├── mod.rs         Kind enum (widget names used in config)
-    ├── clock.rs, workspaces.rs
-    ├── battery.rs, sound.rs, network.rs, bluetooth.rs, performance.rs
-    ├── recording.rs   red dot + timer while recording (hidden otherwise), click stops
-    └── control_center.rs  bar button; the panel is in src/control_center/
 ```
 
 ### Conventions (required)
-- **One widget per file** under `src/widgets/`. Each one has a state struct, its own `Message` enum, `update`, `view(&self, …, cfg: &Config)`, and an optional `subscription`. `app.rs` wraps it: `Message::Clock(clock::Message)`.
+- **One widget per file** under `src/bar/widgets/`. Widgets belong to the surface that shows them: future lock-screen or desktop widgets get their own `widgets/` folder in `src/lock/`, `src/desktop/`, not this one. Each one has a state struct, its own `Message` enum, `update`, `view(&self, …, cfg: &Config)`, and an optional `subscription`. `app.rs` wraps it: `Message::Clock(clock::Message)`.
 - **Backends go in `src/services/`** and contain no UI.
 - **Larger features get their own folder** (`src/osd/`, `src/launcher/`, `src/lock/`, `src/notifications/`, …). Never pile code into `main.rs` or `app.rs`.
-- To add a bar widget: create the file, add a variant to `widgets::Kind`, add a match arm in `bar::widget()`, add a field + `Message` variant in `app.rs`, and document the name in `config.example.toml`.
+- To add a bar widget: create the file, add a variant to `bar::widgets::Kind`, add a match arm in `bar::widget()`, add a field + `Message` variant in `app.rs`, and document the name in `config.example.toml`.
 - Use `theme::label()` / `theme::pill()` for text and styling so everything follows the config's colours and font.
 - Status widgets' `view` returns `Option<Element>`; `None` (no battery, service down) makes the bar skip them with no gap. Their subscriptions only run when the widget is in the layout (`Bar::uses`).
 - D-Bus services use `services::dbus::watch(sender, snapshot)`: they re-read a full snapshot after each debounced burst of signals instead of merging partial `PropertiesChanged` data. Same idea as umbriel's snapshot events.

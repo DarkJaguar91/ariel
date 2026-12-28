@@ -5,7 +5,7 @@
 mod color;
 pub mod watch;
 
-use crate::widgets::Kind;
+use crate::bar::widgets::Kind;
 use iced::Color;
 use serde::Deserialize;
 use std::collections::HashMap;

@@ -12,7 +12,7 @@ use crate::osd::{self, Osd};
 use crate::services::{brightness, mpris, sound as sound_service};
 use crate::services::umbriel;
 use crate::theme;
-use crate::widgets::{Kind, battery, bluetooth, clock, control_center as cc_button, launcher_button, network, performance, recording as recording_widget, sound, workspaces};
+use crate::bar::widgets::{Kind, battery, bluetooth, clock, control_center as cc_button, launcher_button, network, performance, recording as recording_widget, sound, workspaces};
 use iced::window::Id;
 use iced::{Element, Subscription, Task, Theme, window};
 use iced_layershell::to_layer_message;

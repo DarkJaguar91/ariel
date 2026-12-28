@@ -13,7 +13,6 @@ mod osd;
 mod services;
 mod theme;
 mod wallpaper;
-mod widgets;
 
 use app::App;
 use iced::Pixels;
