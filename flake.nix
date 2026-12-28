@@ -1,0 +1,52 @@
+{
+  description = "ariel: a Wayland desktop shell for umbriel, built with iced";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+      forAll = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
+
+      # Loaded with dlopen at runtime by winit/wgpu, so they must be on the rpath.
+      runtimeLibs =
+        pkgs: with pkgs; [
+          wayland
+          libxkbcommon
+          vulkan-loader
+          libGL
+        ];
+    in
+    {
+      packages = forAll (pkgs: {
+        default = pkgs.rustPlatform.buildRustPackage {
+          pname = "ariel";
+          version = "0.1.0";
+          src = ./.;
+          cargoLock.lockFile = ./Cargo.lock;
+          nativeBuildInputs = [ pkgs.pkg-config ];
+          buildInputs = runtimeLibs pkgs;
+          postFixup = ''
+            patchelf --add-rpath ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)} $out/bin/ariel
+          '';
+          meta.mainProgram = "ariel";
+        };
+      });
+
+      devShells = forAll (pkgs: {
+        default = pkgs.mkShell {
+          packages = with pkgs; [
+            cargo
+            rustc
+            rust-analyzer
+            clippy
+            rustfmt
+            pkg-config
+          ];
+          buildInputs = runtimeLibs pkgs;
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
+        };
+      });
+    };
+}
