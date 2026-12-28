@@ -1,9 +1,9 @@
+use crate::config::Config;
+use crate::theme;
 use chrono::{DateTime, Local};
-use iced::widget::text;
 use iced::{Element, Subscription, time};
+use std::fmt::Write;
 use std::time::Duration;
-
-const FORMAT: &str = "%a %b %-d  %H:%M";
 
 pub struct Clock {
     now: DateTime<Local>,
@@ -29,7 +29,13 @@ impl Clock {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
-        text(self.now.format(FORMAT).to_string()).size(14).into()
+    pub fn view(&self, cfg: &Config) -> Element<'_, Message> {
+        // An invalid strftime string makes `to_string` panic; write it
+        // fallibly so a config typo shows an error instead.
+        let mut out = String::new();
+        if write!(out, "{}", self.now.format(&cfg.clock.format)).is_err() {
+            out = format!("bad clock format: {}", cfg.clock.format);
+        }
+        theme::label(out, cfg).into()
     }
 }

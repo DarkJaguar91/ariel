@@ -1,14 +1,19 @@
-//! Top-level state: owns the widgets and one bar surface per output.
+//! Top-level state: owns the config, the widgets and one bar surface per output.
 
 use crate::bar;
+use crate::config::{self, Config};
 use crate::services::umbriel;
+use crate::theme;
 use crate::widgets::{clock, workspaces};
 use iced::window::Id;
-use iced::{Color, Element, Subscription, Task, Theme, window};
+use iced::{Element, Subscription, Task, Theme, window};
 use iced_layershell::to_layer_message;
 use std::collections::{HashMap, HashSet};
 
 pub struct App {
+    pub config: Config,
+    /// Last reload error, shown in the bar until a good config loads.
+    pub config_error: Option<String>,
     /// Bar surface for each output, by window id.
     bars: HashMap<Id, String>,
     pub clock: clock::Clock,
@@ -18,6 +23,7 @@ pub struct App {
 #[to_layer_message(multi)]
 #[derive(Debug, Clone)]
 pub enum Message {
+    Config(config::watch::Event),
     Umbriel(umbriel::Event),
     WindowClosed(Id),
     Clock(clock::Message),
@@ -25,8 +31,10 @@ pub enum Message {
 }
 
 impl App {
-    pub fn new() -> (Self, Task<Message>) {
+    pub fn new(config: Config, config_error: Option<String>) -> (Self, Task<Message>) {
         let app = Self {
+            config,
+            config_error,
             bars: HashMap::new(),
             clock: clock::Clock::new(),
             workspaces: workspaces::Workspaces::new(),
@@ -40,6 +48,7 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
+            Subscription::run(config::watch::events).map(Message::Config),
             Subscription::run(umbriel::events).map(Message::Umbriel),
             window::close_events().map(Message::WindowClosed),
             self.clock.subscription().map(Message::Clock),
@@ -48,6 +57,12 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Config(config::watch::Event::Loaded(cfg)) => self.apply_config(*cfg),
+            Message::Config(config::watch::Event::Failed(e)) => {
+                eprintln!("ariel: config not reloaded: {e}");
+                self.config_error = Some(e);
+                Task::none()
+            }
             Message::Umbriel(umbriel::Event::Outputs(outputs)) => self.sync_bars(&outputs),
             Message::Umbriel(umbriel::Event::Workspaces(list)) => {
                 self.update(Message::Workspaces(workspaces::Message::Updated(list)))
@@ -68,6 +83,31 @@ impl App {
             // iced_layershell handles them before they reach us.
             _ => Task::none(),
         }
+    }
+
+    /// Swap in a new config. Colours, fonts and layout apply on the next
+    /// redraw; surface geometry changes have to be sent to each bar.
+    fn apply_config(&mut self, new: Config) -> Task<Message> {
+        let old = std::mem::replace(&mut self.config, new);
+        self.config_error = None;
+
+        let bar = &self.config.bar;
+        if (old.bar.position, old.bar.height) == (bar.position, bar.height) {
+            return Task::none();
+        }
+        Task::batch(self.bars.keys().flat_map(|&id| {
+            [
+                Task::done(Message::AnchorSizeChange {
+                    id,
+                    anchor: bar::anchor(bar.position),
+                    size: (0, bar.height),
+                }),
+                Task::done(Message::ExclusiveZoneChange {
+                    id,
+                    zone_size: bar.height as i32,
+                }),
+            ]
+        }))
     }
 
     /// Open a bar on each enabled output that lacks one; close bars whose
@@ -97,7 +137,7 @@ impl App {
             let id = Id::unique();
             self.bars.insert(id, output.to_owned());
             tasks.push(Task::done(Message::NewLayerShell {
-                settings: bar::surface(output),
+                settings: bar::surface(output, &self.config),
                 id,
             }));
         }
@@ -112,10 +152,14 @@ impl App {
         }
     }
 
-    pub fn style(&self, theme: &Theme) -> iced::theme::Style {
+    pub fn theme(&self, _id: Id) -> Theme {
+        theme::iced_theme(&self.config)
+    }
+
+    pub fn style(&self, _theme: &Theme) -> iced::theme::Style {
         iced::theme::Style {
-            background_color: Color::from_rgba8(0x1a, 0x1b, 0x26, 0.92),
-            text_color: theme.palette().text,
+            background_color: self.config.colors.background,
+            text_color: self.config.colors.foreground,
         }
     }
 }

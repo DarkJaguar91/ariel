@@ -1,5 +1,7 @@
+use crate::config::Config;
 use crate::services::umbriel::{self, Workspace};
-use iced::widget::{button, row, text};
+use crate::theme::{self, Pill};
+use iced::widget::{button, row};
 use iced::{Alignment, Element, Task};
 
 /// Umbriel workspaces. Holds every output's workspaces; each bar shows its own.
@@ -41,24 +43,26 @@ impl Workspaces {
         Task::none()
     }
 
-    pub fn view(&self, output: &str) -> Element<'_, Message> {
+    pub fn view<'a>(&'a self, output: &str, cfg: &Config) -> Element<'a, Message> {
         if !self.connected {
-            return text("umbriel: disconnected").size(13).into();
+            return theme::label("umbriel: disconnected", cfg)
+                .color(cfg.colors.muted)
+                .into();
         }
 
         row(self.list.iter().filter(|ws| ws.output == output).map(|ws| {
-            let style = if ws.focused {
-                button::primary
+            let kind = if ws.focused {
+                Pill::Focused
             } else if ws.urgent {
-                button::danger
+                Pill::Urgent
             } else if ws.occupied || ws.active {
-                button::secondary
+                Pill::Occupied
             } else {
-                button::text
+                Pill::Empty
             };
-            button(text(ws.name.as_str()).size(13))
+            button(theme::label(ws.name.as_str(), cfg))
                 .padding([2, 10])
-                .style(style)
+                .style(theme::pill(cfg, kind))
                 .on_press(Message::Switch {
                     index: ws.index,
                     output: ws.output.clone(),

@@ -1,0 +1,30 @@
+# ariel config: copy to ~/.config/ariel/config.toml.
+# Every key is optional; the values below are the defaults.
+# Changes apply as soon as the file is saved. If the file has an error,
+# ariel keeps the last good config and shows "⚠ config" in the bar
+# (hover it for the message).
+
+[bar]
+position = "top"        # "top" or "bottom"
+height = 32
+padding = 8             # space between the bar's edges and its widgets
+spacing = 12            # space between widgets in a section
+# Widgets: "workspaces", "clock"
+left = ["workspaces"]
+center = ["clock"]
+right = []
+
+[colors]                # "#rrggbb" or "#rrggbbaa"
+background = "#1a1b26eb"
+foreground = "#c0caf5"
+muted = "#565f89"       # empty workspaces, inactive text
+surface = "#292e42"     # occupied workspaces, hover
+accent = "#7aa2f7"      # focused workspace
+urgent = "#f7768e"      # urgent workspaces, errors
+
+[font]
+# family = "Inter"      # any installed font; unset uses the default sans-serif
+size = 13
+
+[clock]
+format = "%a %b %-d  %H:%M"   # chrono strftime: https://docs.rs/chrono/latest/chrono/format/strftime/
