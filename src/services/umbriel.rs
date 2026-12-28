@@ -5,6 +5,7 @@ use iced::futures::channel::mpsc::Sender;
 use iced::futures::{SinkExt, Stream};
 use iced::stream;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,7 +14,6 @@ use tokio::net::UnixStream;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Workspace {
-    pub id: String,
     pub index: u32,
     pub name: String,
     pub output: String,
@@ -23,11 +23,21 @@ pub struct Workspace {
     pub urgent: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct Output {
+    pub name: String,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Event {
     Workspaces(Vec<Workspace>),
+    Outputs(Vec<Output>),
     Disconnected,
 }
+
+/// Events ariel subscribes to. Payloads are full snapshots.
+const EVENTS: &[&str] = &["workspaces", "outputs"];
 
 #[derive(Deserialize)]
 struct Envelope {
@@ -92,11 +102,24 @@ pub fn events() -> impl Stream<Item = Event> {
     })
 }
 
+fn decode(event: &str, data: Value) -> Option<Event> {
+    fn parse<T: DeserializeOwned>(v: Value) -> Option<T> {
+        serde_json::from_value(v)
+            .inspect_err(|e| eprintln!("ariel: bad umbriel payload: {e}"))
+            .ok()
+    }
+    match event {
+        "workspaces" => parse(data).map(Event::Workspaces),
+        "outputs" => parse(data).map(Event::Outputs),
+        _ => None,
+    }
+}
+
 async fn listen(out: &mut Sender<Event>) -> Result<(), String> {
-    // Snapshot first, so the bar fills in without waiting for a change.
-    if let Ok(ws) = request(json!({"cmd": "workspaces"})).await {
-        if let Ok(ws) = serde_json::from_value(ws) {
-            let _ = out.send(Event::Workspaces(ws)).await;
+    // Snapshots first, so bars appear without waiting for a change.
+    for name in EVENTS {
+        if let Some(ev) = request(json!({"cmd": name})).await.ok().and_then(|d| decode(name, d)) {
+            out.send(ev).await.map_err(|e| e.to_string())?;
         }
     }
 
@@ -104,22 +127,17 @@ async fn listen(out: &mut Sender<Event>) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     let (r, mut w) = stream.into_split();
-    w.write_all(b"{\"cmd\":\"subscribe\",\"events\":[\"workspaces\"]}\n")
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut sub = json!({"cmd": "subscribe", "events": EVENTS}).to_string();
+    sub.push('\n');
+    w.write_all(sub.as_bytes()).await.map_err(|e| e.to_string())?;
 
     let mut lines = BufReader::new(r).lines();
     while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-        let Ok(env) = serde_json::from_str::<Envelope>(&line) else {
+        let Ok(Envelope { event: Some(name), data: Some(data) }) = serde_json::from_str(&line) else {
             continue;
         };
-        // Payloads are full snapshots: replace, don't merge.
-        if env.event.as_deref() == Some("workspaces") {
-            if let Some(Ok(ws)) = env.data.map(serde_json::from_value) {
-                out.send(Event::Workspaces(ws))
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
+        if let Some(ev) = decode(&name, data) {
+            out.send(ev).await.map_err(|e| e.to_string())?;
         }
     }
     Ok(())
