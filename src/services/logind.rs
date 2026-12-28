@@ -52,8 +52,14 @@ async fn session_path(conn: &Connection) -> zbus::Result<OwnedObjectPath> {
     // Our own session if we run inside one, else the user's display
     // session (when started as a systemd user service).
     let reply = match std::env::var("XDG_SESSION_ID") {
-        Ok(id) => conn.call_method(Some(DEST), MANAGER_PATH, Some(MANAGER), "GetSession", &(id,)).await,
-        Err(_) => conn.call_method(Some(DEST), MANAGER_PATH, Some(MANAGER), "GetSession", &("auto",)).await,
+        Ok(id) => {
+            conn.call_method(Some(DEST), MANAGER_PATH, Some(MANAGER), "GetSession", &(id,))
+                .await
+        }
+        Err(_) => {
+            conn.call_method(Some(DEST), MANAGER_PATH, Some(MANAGER), "GetSession", &("auto",))
+                .await
+        }
     }?;
     reply.body().deserialize()
 }
@@ -88,11 +94,21 @@ async fn follow(out: &mut Sender<Event>, lock_before_sleep: bool) -> zbus::Resul
         .interface(SESSION)
         .member("Lock")
         .build()?;
-    let sleep = MessageStream::for_match_rule(sleep_rule, &conn, None).await?.map(|m| (true, m));
-    let lock = MessageStream::for_match_rule(lock_rule, &conn, None).await?.map(|m| (false, m));
+    let sleep = MessageStream::for_match_rule(sleep_rule, &conn, None)
+        .await?
+        .map(|m| (true, m));
+    let lock = MessageStream::for_match_rule(lock_rule, &conn, None)
+        .await?
+        .map(|m| (false, m));
     let mut signals = iced::futures::stream::select(sleep, lock);
 
-    let take = || async { if lock_before_sleep { inhibit(&conn).await.ok() } else { None } };
+    let take = || async {
+        if lock_before_sleep {
+            inhibit(&conn).await.ok()
+        } else {
+            None
+        }
+    };
     let mut inhibitor = take().await;
     while let Some((is_sleep, msg)) = signals.next().await {
         let msg = msg?;

@@ -110,7 +110,14 @@ pub fn prepare(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> Result
     result.map(|()| prepared)
 }
 
-fn render(src: &Path, dir: &Path, prepared: &Prepared, width: u32, height: u32, fit: WallpaperFit) -> Result<(), String> {
+fn render(
+    src: &Path,
+    dir: &Path,
+    prepared: &Prepared,
+    width: u32,
+    height: u32,
+    fit: WallpaperFit,
+) -> Result<(), String> {
     let img = open(src)?;
     let scaled = scale(img, width, height, fit);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -159,7 +166,14 @@ pub fn video_still(src: &Path) -> Result<PathBuf, String> {
     }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let status = std::process::Command::new("mpv")
-        .args(["--no-config", "--really-quiet", "--no-audio", "--start=10%", "--frames=1", "--vo=image"])
+        .args([
+            "--no-config",
+            "--really-quiet",
+            "--no-audio",
+            "--start=10%",
+            "--frames=1",
+            "--vo=image",
+        ])
         .args(["--vo-image-format=jpg", "--vo-image-jpeg-quality=92"])
         .arg(format!("--vo-image-outdir={}", dir.display()))
         .arg(src)
@@ -185,11 +199,23 @@ pub fn thumbnail_in_child(src: &Path, video: bool, width: u32, height: u32) -> R
     }
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    child(&["thumbnail", &src.to_string_lossy(), flag(video), &width.to_string(), &height.to_string()])?;
+    child(&[
+        "thumbnail",
+        &src.to_string_lossy(),
+        flag(video),
+        &width.to_string(),
+        &height.to_string(),
+    ])?;
     cached_thumbnail(src, width, height).ok_or_else(|| format!("{}: no thumbnail made", src.display()))
 }
 
-pub fn preview_in_child(src: &Path, video: bool, width: u32, height: u32, fit: WallpaperFit) -> Result<Prepared, String> {
+pub fn preview_in_child(
+    src: &Path,
+    video: bool,
+    width: u32,
+    height: u32,
+    fit: WallpaperFit,
+) -> Result<Prepared, String> {
     if let Some(prepared) = cached_preview(src, width, height, fit) {
         return Ok(prepared);
     }
@@ -266,7 +292,9 @@ pub fn child_main(args: &[String]) -> std::process::ExitCode {
 /// Where a selector card's thumbnail for `src` is (or will be) cached:
 /// `width`×`height` px, cropped to that shape.
 fn thumbnail_path(src: &Path, width: u32, height: u32) -> PathBuf {
-    cache_dir().join("thumbs").join(format!("{}.jpg", key(src, width, height, WallpaperFit::Cover)))
+    cache_dir()
+        .join("thumbs")
+        .join(format!("{}.jpg", key(src, width, height, WallpaperFit::Cover)))
 }
 
 /// The cached thumbnail, if it's been made already. Cheap (one stat).
@@ -290,7 +318,11 @@ fn thumbnail(src: &Path, video: bool, width: u32, height: u32) -> Result<PathBuf
     } else {
         img
     };
-    save_jpeg(&img.resize_to_fill(width, height, FilterType::CatmullRom).to_rgb8(), &out, 88)?;
+    save_jpeg(
+        &img.resize_to_fill(width, height, FilterType::CatmullRom).to_rgb8(),
+        &out,
+        88,
+    )?;
     Ok(out)
 }
 
@@ -389,9 +421,13 @@ fn save_fast(img: &RgbaImage, path: &Path) -> Result<(), String> {
     use image::ImageEncoder;
     use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    PngEncoder::new_with_quality(std::io::BufWriter::new(file), CompressionType::Fast, PngFilter::Adaptive)
-        .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
-        .map_err(|e| e.to_string())
+    PngEncoder::new_with_quality(
+        std::io::BufWriter::new(file),
+        CompressionType::Fast,
+        PngFilter::Adaptive,
+    )
+    .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
+    .map_err(|e| e.to_string())
 }
 
 fn scale(img: DynamicImage, width: u32, height: u32, fit: WallpaperFit) -> RgbaImage {
@@ -438,7 +474,9 @@ mod tests {
         // SAFETY: tests in this module don't read the variable concurrently.
         unsafe { std::env::set_var("XDG_CACHE_HOME", &dir) };
         let src = dir.join("src.png");
-        RgbaImage::from_pixel(300, 200, image::Rgba([10, 20, 30, 255])).save(&src).unwrap();
+        RgbaImage::from_pixel(300, 200, image::Rgba([10, 20, 30, 255]))
+            .save(&src)
+            .unwrap();
         let p = prepare(&src, 2100, 100, WallpaperFit::Cover).unwrap();
         assert_eq!(p.rows[0].len(), 2);
         assert!(p.rows[0].iter().all(|t| t.path.exists()));

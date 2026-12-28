@@ -3,8 +3,8 @@
 //! Network state comes from `services::wifi`, which only runs while this
 //! page is showing.
 
-use crate::control_center::ui::{self, card, heading};
 use crate::config::Config;
+use crate::control_center::ui::{self, card, heading};
 use crate::services::wifi::{self, Network, Security, Wifi};
 use crate::theme;
 use iced::widget::{Column, Id, button, column, operation, row, scrollable, text_input};
@@ -85,13 +85,14 @@ impl WifiTab {
                 return Task::perform(crate::services::network::set_wifi(on), Message::Done);
             }
             Message::Pick(ssid) => {
-                let Some(net) = self.network(&ssid).cloned() else { return Task::none() };
+                let Some(net) = self.network(&ssid).cloned() else {
+                    return Task::none();
+                };
                 self.error = None;
                 if net.active {
                     return Task::none();
                 }
-                let needs_password =
-                    net.saved.is_none() && matches!(net.security, Security::Psk | Security::Sae);
+                let needs_password = net.saved.is_none() && matches!(net.security, Security::Psk | Security::Sae);
                 if net.security == Security::Enterprise && net.saved.is_none() {
                     self.error = Some(format!("{ssid} uses enterprise login, which isn't supported here yet"));
                 } else if needs_password {
@@ -104,7 +105,9 @@ impl WifiTab {
             }
             Message::Password(p) => self.password = p,
             Message::Submit => {
-                let Some(ssid) = self.asking.clone() else { return Task::none() };
+                let Some(ssid) = self.asking.clone() else {
+                    return Task::none();
+                };
                 // WPA needs at least 8 characters; save a round trip.
                 if self.password.chars().count() < 8 {
                     self.error = Some("Passwords are at least 8 characters".into());
@@ -205,19 +208,18 @@ impl WifiTab {
         }
 
         let list = Column::with_children(w.networks.iter().map(|n| self.network_row(cfg, n))).spacing(6);
-        let title = if scanning { "Networks · scanning…" } else { "Networks" };
+        let title = if scanning {
+            "Networks · scanning…"
+        } else {
+            "Networks"
+        };
         let networks: Element<'_, crate::control_center::Message> = if w.networks.is_empty() {
             theme::label("No networks found", cfg).color(cfg.colors.muted).into()
         } else {
             list.into()
         };
         content
-            .push(
-                scrollable(
-                    card(cfg, column![heading(cfg, title), networks].spacing(8))
-                )
-                .height(Length::Fill),
-            )
+            .push(scrollable(card(cfg, column![heading(cfg, title), networks].spacing(8))).height(Length::Fill))
             .into()
     }
 
@@ -282,7 +284,11 @@ impl WifiTab {
     }
 }
 
-fn small_button<'a>(cfg: &Config, label: &'a str, press: crate::control_center::Message) -> Element<'a, crate::control_center::Message> {
+fn small_button<'a>(
+    cfg: &Config,
+    label: &'a str,
+    press: crate::control_center::Message,
+) -> Element<'a, crate::control_center::Message> {
     button(theme::label(label, cfg).size(cfg.font.size * 0.9))
         .padding([5, 10])
         .style(theme::tile(cfg, false))

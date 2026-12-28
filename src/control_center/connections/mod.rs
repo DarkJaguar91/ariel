@@ -67,25 +67,27 @@ impl Connections {
         }
     }
 
-    pub fn view<'a>(
-        &'a self,
-        cfg: &'a Config,
-        page: Page,
-        bt: Option<&'a Bluetooth>,
-    ) -> Element<'a, super::Message> {
+    pub fn view<'a>(&'a self, cfg: &'a Config, page: Page, bt: Option<&'a Bluetooth>) -> Element<'a, super::Message> {
         let switch = |p: Page, label: &'static str| {
-            button(theme::label(label, cfg).width(Length::Fill).align_x(iced::alignment::Horizontal::Center))
-                .padding([6, 10])
-                .width(Length::Fill)
-                .style(theme::tile(cfg, p == page))
-                .on_press(super::Message::Select(super::Tab::Connections(p)))
+            button(
+                theme::label(label, cfg)
+                    .width(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center),
+            )
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(theme::tile(cfg, p == page))
+            .on_press(super::Message::Select(super::Tab::Connections(p)))
         };
         let body = match page {
             Page::Wifi => self.wifi.view(cfg),
             Page::Bluetooth => self.bluetooth.view(cfg, bt),
         };
-        column![row![switch(Page::Wifi, "Wi-Fi"), switch(Page::Bluetooth, "Bluetooth")].spacing(6), body]
-            .spacing(12)
-            .into()
+        column![
+            row![switch(Page::Wifi, "Wi-Fi"), switch(Page::Bluetooth, "Bluetooth")].spacing(6),
+            body
+        ]
+        .spacing(12)
+        .into()
     }
 }

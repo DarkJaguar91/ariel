@@ -37,13 +37,22 @@ pub struct BluetoothPage {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    SetPowered { adapter: String, on: bool },
+    SetPowered {
+        adapter: String,
+        on: bool,
+    },
     Scan(String),
     StopScan,
     ScanTimeout(u64),
-    Connect { device: String, paired: bool },
+    Connect {
+        device: String,
+        paired: bool,
+    },
     Disconnect(String),
-    Forget { adapter: String, device: String },
+    Forget {
+        adapter: String,
+        device: String,
+    },
     /// An action on a device (or `None` for the adapter) finished.
     Done(Option<String>, Result<(), String>),
     Prompt(Option<Prompt>),
@@ -88,7 +97,9 @@ impl BluetoothPage {
                 let generation = self.scan_generation;
                 return Task::batch([
                     Task::perform(bluetooth::start_scan(adapter), |r| Message::Done(None, r)),
-                    Task::perform(tokio::time::sleep(SCAN_LENGTH), move |_| Message::ScanTimeout(generation)),
+                    Task::perform(tokio::time::sleep(SCAN_LENGTH), move |_| {
+                        Message::ScanTimeout(generation)
+                    }),
                 ]);
             }
             Message::StopScan => return self.stop(),
@@ -96,19 +107,26 @@ impl BluetoothPage {
             Message::ScanTimeout(_) => {}
             Message::Connect { device, paired } => {
                 self.error = None;
-                self.busy.insert(device.clone(), if paired { "Connecting…" } else { "Pairing…" });
+                self.busy
+                    .insert(device.clone(), if paired { "Connecting…" } else { "Pairing…" });
                 let path = device.clone();
-                return Task::perform(bluetooth::connect(device, paired), move |r| Message::Done(Some(path.clone()), r));
+                return Task::perform(bluetooth::connect(device, paired), move |r| {
+                    Message::Done(Some(path.clone()), r)
+                });
             }
             Message::Disconnect(device) => {
                 self.busy.insert(device.clone(), "Disconnecting…");
                 let path = device.clone();
-                return Task::perform(bluetooth::disconnect(device), move |r| Message::Done(Some(path.clone()), r));
+                return Task::perform(bluetooth::disconnect(device), move |r| {
+                    Message::Done(Some(path.clone()), r)
+                });
             }
             Message::Forget { adapter, device } => {
                 self.busy.insert(device.clone(), "Removing…");
                 let path = device.clone();
-                return Task::perform(bluetooth::forget(adapter, device), move |r| Message::Done(Some(path.clone()), r));
+                return Task::perform(bluetooth::forget(adapter, device), move |r| {
+                    Message::Done(Some(path.clone()), r)
+                });
             }
             Message::Prompt(p) => {
                 self.prompt = p;
@@ -135,7 +153,11 @@ impl BluetoothPage {
         Task::none()
     }
 
-    pub(super) fn view<'a>(&'a self, cfg: &'a Config, bt: Option<&'a Bluetooth>) -> Element<'a, crate::control_center::Message> {
+    pub(super) fn view<'a>(
+        &'a self,
+        cfg: &'a Config,
+        bt: Option<&'a Bluetooth>,
+    ) -> Element<'a, crate::control_center::Message> {
         let Some(bt) = bt else {
             return theme::label("No Bluetooth adapter", cfg).color(cfg.colors.muted).into();
         };
@@ -160,9 +182,12 @@ impl BluetoothPage {
             false => Message::Scan(bt.adapter.clone()),
         };
         let scan = button(
-            row![ui::icon(cfg, SEARCH), theme::label(if bt.discovering { "Stop" } else { "Scan" }, cfg)]
-                .spacing(6)
-                .align_y(Alignment::Center),
+            row![
+                ui::icon(cfg, SEARCH),
+                theme::label(if bt.discovering { "Stop" } else { "Scan" }, cfg)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         )
         .padding([8, 12])
         .style(theme::tile(cfg, bt.discovering))
@@ -179,16 +204,17 @@ impl BluetoothPage {
             return content.into();
         }
 
-        let section = |title: &'a str, devices: Vec<&'a Device>, empty: &'a str| -> Element<'a, crate::control_center::Message> {
-            let body: Element<'_, _> = if devices.is_empty() {
-                theme::label(empty, cfg).color(cfg.colors.muted).into()
-            } else {
-                Column::with_children(devices.into_iter().map(|d| self.device_row(cfg, bt, d)))
-                    .spacing(6)
-                    .into()
+        let section =
+            |title: &'a str, devices: Vec<&'a Device>, empty: &'a str| -> Element<'a, crate::control_center::Message> {
+                let body: Element<'_, _> = if devices.is_empty() {
+                    theme::label(empty, cfg).color(cfg.colors.muted).into()
+                } else {
+                    Column::with_children(devices.into_iter().map(|d| self.device_row(cfg, bt, d)))
+                        .spacing(6)
+                        .into()
+                };
+                card(cfg, column![heading(cfg, title), body].spacing(8))
             };
-            card(cfg, column![heading(cfg, title), body].spacing(8))
-        };
         let connected: Vec<&Device> = bt.devices.iter().filter(|d| d.connected).collect();
         let paired: Vec<&Device> = bt.devices.iter().filter(|d| d.paired && !d.connected).collect();
         let nearby: Vec<&Device> = bt.devices.iter().filter(|d| !d.paired && !d.connected).collect();
@@ -199,7 +225,11 @@ impl BluetoothPage {
         ]
         .spacing(10);
         if bt.discovering || !nearby.is_empty() {
-            let title = if bt.discovering { "Nearby · scanning…" } else { "Nearby" };
+            let title = if bt.discovering {
+                "Nearby · scanning…"
+            } else {
+                "Nearby"
+            };
             lists = lists.push(section(title, nearby, "Looking for devices…"));
         }
         content
@@ -261,19 +291,31 @@ impl BluetoothPage {
         card(cfg, column![heading(cfg, "Pairing"), body].spacing(8))
     }
 
-    fn device_row<'a>(&'a self, cfg: &'a Config, bt: &'a Bluetooth, d: &'a Device) -> Element<'a, crate::control_center::Message> {
+    fn device_row<'a>(
+        &'a self,
+        cfg: &'a Config,
+        bt: &'a Bluetooth,
+        d: &'a Device,
+    ) -> Element<'a, crate::control_center::Message> {
         let busy = self.busy.get(&d.path).copied();
         let status = busy.unwrap_or(match (d.connected, d.paired) {
             (true, _) => "Connected",
             (false, true) => "Paired · click to connect",
             (false, false) => "Click to pair",
         });
-        let name = if d.name.is_empty() { d.address.as_str() } else { d.name.as_str() };
+        let name = if d.name.is_empty() {
+            d.address.as_str()
+        } else {
+            d.name.as_str()
+        };
         let battery: Element<'_, _> = match d.battery {
-            Some(b) => row![ui::icon(cfg, BATTERY).size(cfg.font.size), theme::label(format!("{b}%"), cfg)]
-                .spacing(4)
-                .align_y(Alignment::Center)
-                .into(),
+            Some(b) => row![
+                ui::icon(cfg, BATTERY).size(cfg.font.size),
+                theme::label(format!("{b}%"), cfg)
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
             None => row![].into(),
         };
         let main = button(
@@ -301,7 +343,11 @@ impl BluetoothPage {
 
         let mut actions = row![].spacing(6);
         if d.connected {
-            actions = actions.push(small_button(cfg, "Disconnect", busy.is_none().then(|| wrap(Message::Disconnect(d.path.clone())))));
+            actions = actions.push(small_button(
+                cfg,
+                "Disconnect",
+                busy.is_none().then(|| wrap(Message::Disconnect(d.path.clone()))),
+            ));
         }
         if d.paired {
             let forget = Message::Forget {

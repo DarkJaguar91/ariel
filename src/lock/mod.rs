@@ -153,32 +153,48 @@ impl Lock {
             theme::label(clock, cfg).size(cfg.font.size * 7.0).color(fg),
             theme::label(date, cfg).size(cfg.font.size * 1.6).color(fg),
             Space::new().height(48),
-            theme::label(self.user.as_str(), cfg).size(cfg.font.size * 1.2).color(fg),
+            theme::label(self.user.as_str(), cfg)
+                .size(cfg.font.size * 1.2)
+                .color(fg),
             input,
             status,
         ]
         .spacing(10)
         .align_x(Alignment::Center);
 
-        let shade = Color { a: 0.55, ..Color::BLACK };
+        let shade = Color {
+            a: 0.55,
+            ..Color::BLACK
+        };
         let base = cfg.colors.background;
-        let mut layers = stack![container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| {
-            container::Style {
-                background: Some(Background::Color(Color { a: 1.0, ..base })),
-                ..container::Style::default()
-            }
-        })];
+        let mut layers = stack![
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(Color { a: 1.0, ..base })),
+                        ..container::Style::default()
+                    }
+                })
+        ];
         if let Some(bg) = &self.background {
-            let inner = image(bg.clone()).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill);
+            let inner = image(bg.clone())
+                .content_fit(ContentFit::Cover)
+                .width(Length::Fill)
+                .height(Length::Fill);
             layers = layers.push(preloaded::Preloaded::new(bg.clone(), inner));
         }
         layers
-            .push(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| {
-                container::Style {
-                    background: Some(Background::Color(shade)),
-                    ..container::Style::default()
-                }
-            }))
+            .push(
+                container(Space::new())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(shade)),
+                        ..container::Style::default()
+                    }),
+            )
             .push(container(content).center(Length::Fill))
             .into()
     }
@@ -200,11 +216,15 @@ pub fn run(args: &[String]) -> ExitCode {
         ..Default::default()
     };
     let theme_cfg = cfg.clone();
-    let result = iced_sessionlock::application(move || Lock::new(cfg.clone(), background.clone()), Lock::update, Lock::view)
-        .subscription(Lock::subscription)
-        .theme(move |_: &Lock| theme::iced_theme(&theme_cfg))
-        .settings(settings)
-        .run();
+    let result = iced_sessionlock::application(
+        move || Lock::new(cfg.clone(), background.clone()),
+        Lock::update,
+        Lock::view,
+    )
+    .subscription(Lock::subscription)
+    .theme(move |_: &Lock| theme::iced_theme(&theme_cfg))
+    .settings(settings)
+    .run();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -60,7 +60,9 @@ async fn snapshot(conn: Connection) -> Option<Battery> {
 
 /// Whether the machine has a system battery (not a mouse or headset).
 pub fn present() -> bool {
-    let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") else { return false };
+    let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") else {
+        return false;
+    };
     dir.flatten().any(|e| {
         let read = |f: &str| std::fs::read_to_string(e.path().join(f)).unwrap_or_default();
         read("type").trim() == "Battery" && read("scope").trim() != "Device"
@@ -99,9 +101,15 @@ impl Details {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Limit {
     /// asusd: any end threshold, set without root.
-    Asus { end: u8 },
+    Asus {
+        end: u8,
+    },
     /// UPower: only on/off, with thresholds fixed by firmware or config.
-    UPower { enabled: bool, start: u32, end: u32 },
+    UPower {
+        enabled: bool,
+        start: u32,
+        end: u32,
+    },
     Unsupported,
 }
 
@@ -112,13 +120,21 @@ const ASUS_IFACE: &str = "xyz.ljones.Platform";
 pub async fn details() -> Option<Details> {
     let conn = Connection::system().await.ok()?;
     let reply = conn
-        .call_method(Some(DEST), "/org/freedesktop/UPower", Some("org.freedesktop.UPower"), "EnumerateDevices", &())
+        .call_method(
+            Some(DEST),
+            "/org/freedesktop/UPower",
+            Some("org.freedesktop.UPower"),
+            "EnumerateDevices",
+            &(),
+        )
         .await
         .ok()?;
     let paths: Vec<zbus::OwnedObjectPath> = reply.body().deserialize().ok()?;
     let mut battery = None;
     for path in paths {
-        let Ok(p) = dbus::get_all(&conn, DEST, path.as_str(), IFACE).await else { continue };
+        let Ok(p) = dbus::get_all(&conn, DEST, path.as_str(), IFACE).await else {
+            continue;
+        };
         // Type 2 = battery; PowerSupply excludes mice, keyboards, …
         if p.get::<u32>("Type") == Some(2) && p.get::<bool>("PowerSupply") == Some(true) {
             battery = Some((path.as_str().to_owned(), p));
@@ -187,9 +203,16 @@ pub async fn details() -> Option<Details> {
 /// Set the charge limit through asusd.
 pub async fn set_asus_limit(end: u8) -> Result<(), String> {
     let conn = Connection::system().await.map_err(|e| e.to_string())?;
-    dbus::set(&conn, ASUS_DEST, ASUS_PATH, ASUS_IFACE, "ChargeControlEndThreshold", zbus::OwnedVariant::from(end))
-        .await
-        .map_err(|e| e.to_string())
+    dbus::set(
+        &conn,
+        ASUS_DEST,
+        ASUS_PATH,
+        ASUS_IFACE,
+        "ChargeControlEndThreshold",
+        zbus::OwnedVariant::from(end),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Charge to 100% once, then go back to the limit (asusd).

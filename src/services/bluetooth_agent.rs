@@ -140,30 +140,51 @@ impl Agent {
     async fn release(&self) {}
 
     async fn request_pin_code(&self, device: OwnedObjectPath) -> Result<String, AgentError> {
-        match ask(Prompt::Enter { name: name(&device).await, numeric: false }).await? {
+        match ask(Prompt::Enter {
+            name: name(&device).await,
+            numeric: false,
+        })
+        .await?
+        {
             Answer::Text(pin) if !pin.is_empty() => Ok(pin),
             _ => Err(rejected()),
         }
     }
 
     async fn display_pin_code(&self, device: OwnedObjectPath, pincode: String) -> Result<(), AgentError> {
-        show(Some(Prompt::Show { name: name(&device).await, code: pincode }));
+        show(Some(Prompt::Show {
+            name: name(&device).await,
+            code: pincode,
+        }));
         Ok(())
     }
 
     async fn request_passkey(&self, device: OwnedObjectPath) -> Result<u32, AgentError> {
-        match ask(Prompt::Enter { name: name(&device).await, numeric: true }).await? {
+        match ask(Prompt::Enter {
+            name: name(&device).await,
+            numeric: true,
+        })
+        .await?
+        {
             Answer::Text(t) => t.trim().parse().map_err(|_| rejected()),
             _ => Err(rejected()),
         }
     }
 
     async fn display_passkey(&self, device: OwnedObjectPath, passkey: u32, _entered: u16) {
-        show(Some(Prompt::Show { name: name(&device).await, code: format!("{passkey:06}") }));
+        show(Some(Prompt::Show {
+            name: name(&device).await,
+            code: format!("{passkey:06}"),
+        }));
     }
 
     async fn request_confirmation(&self, device: OwnedObjectPath, passkey: u32) -> Result<(), AgentError> {
-        match ask(Prompt::Confirm { name: name(&device).await, passkey }).await? {
+        match ask(Prompt::Confirm {
+            name: name(&device).await,
+            passkey,
+        })
+        .await?
+        {
             Answer::Accept => Ok(()),
             _ => Err(rejected()),
         }
@@ -173,14 +194,22 @@ impl Agent {
         if ours(&device) {
             return Ok(());
         }
-        match ask(Prompt::Authorize { name: name(&device).await }).await? {
+        match ask(Prompt::Authorize {
+            name: name(&device).await,
+        })
+        .await?
+        {
             Answer::Accept => Ok(()),
             _ => Err(rejected()),
         }
     }
 
     async fn authorize_service(&self, device: OwnedObjectPath, _uuid: String) -> Result<(), AgentError> {
-        if ours(&device) || known(&device).await { Ok(()) } else { Err(rejected()) }
+        if ours(&device) || known(&device).await {
+            Ok(())
+        } else {
+            Err(rejected())
+        }
     }
 
     async fn cancel(&self) {
@@ -199,8 +228,26 @@ pub async fn register() -> Result<(), String> {
         let path = path.clone();
         async move {
             match body {
-                true => c.call_method(Some("org.bluez"), "/org/bluez", Some("org.bluez.AgentManager1"), method, &(path, CAPABILITY)).await,
-                false => c.call_method(Some("org.bluez"), "/org/bluez", Some("org.bluez.AgentManager1"), method, &(path,)).await,
+                true => {
+                    c.call_method(
+                        Some("org.bluez"),
+                        "/org/bluez",
+                        Some("org.bluez.AgentManager1"),
+                        method,
+                        &(path, CAPABILITY),
+                    )
+                    .await
+                }
+                false => {
+                    c.call_method(
+                        Some("org.bluez"),
+                        "/org/bluez",
+                        Some("org.bluez.AgentManager1"),
+                        method,
+                        &(path,),
+                    )
+                    .await
+                }
             }
         }
     };

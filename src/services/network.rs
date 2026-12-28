@@ -11,10 +11,17 @@ const ROOT: &str = "/org/freedesktop/NetworkManager";
 pub enum Network {
     Disconnected,
     Connecting,
-    Wifi { ssid: String, strength: u8 },
-    Wired { name: String },
+    Wifi {
+        ssid: String,
+        strength: u8,
+    },
+    Wired {
+        name: String,
+    },
     /// VPN, mobile broadband, bridge, …: whatever NM calls the connection.
-    Other { name: String },
+    Other {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +58,11 @@ async fn connection(conn: &Connection, nm: &dbus::Props) -> Option<Network> {
     let Some(primary) = nm.path("PrimaryConnection") else {
         // https://networkmanager.dev/docs/api/latest/nm-dbus-types.html#NMState
         let connecting = nm.get::<u32>("State") == Some(40);
-        return Some(if connecting { Network::Connecting } else { Network::Disconnected });
+        return Some(if connecting {
+            Network::Connecting
+        } else {
+            Network::Disconnected
+        });
     };
 
     let active = dbus::get_all(conn, DEST, &primary, "org.freedesktop.NetworkManager.Connection.Active")
@@ -61,7 +72,10 @@ async fn connection(conn: &Connection, nm: &dbus::Props) -> Option<Network> {
     let kind = active.get::<String>("Type").unwrap_or_default();
 
     Some(match kind.as_str() {
-        "802-11-wireless" => wifi(conn, &active).await.unwrap_or(Network::Wifi { ssid: name, strength: 0 }),
+        "802-11-wireless" => wifi(conn, &active).await.unwrap_or(Network::Wifi {
+            ssid: name,
+            strength: 0,
+        }),
         "802-3-ethernet" => Network::Wired { name },
         _ => Network::Other { name },
     })
@@ -72,9 +86,14 @@ async fn wifi(conn: &Connection, active: &dbus::Props) -> Option<Network> {
         .get::<Vec<zbus::OwnedObjectPath>>("Devices")?
         .into_iter()
         .next()?;
-    let wireless = dbus::get_all(conn, DEST, device.as_str(), "org.freedesktop.NetworkManager.Device.Wireless")
-        .await
-        .ok()?;
+    let wireless = dbus::get_all(
+        conn,
+        DEST,
+        device.as_str(),
+        "org.freedesktop.NetworkManager.Device.Wireless",
+    )
+    .await
+    .ok()?;
     let ap_path = wireless.path("ActiveAccessPoint")?;
     let ap = dbus::get_all(conn, DEST, &ap_path, "org.freedesktop.NetworkManager.AccessPoint")
         .await

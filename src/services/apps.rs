@@ -39,7 +39,9 @@ fn scan() -> Vec<App> {
     let mut seen = HashSet::new();
     let mut apps = Vec::new();
     for path in fde::Iter::new(fde::default_paths()) {
-        let Ok(entry) = fde::DesktopEntry::from_path(&path, Some(&locales)) else { continue };
+        let Ok(entry) = fde::DesktopEntry::from_path(&path, Some(&locales)) else {
+            continue;
+        };
         if !seen.insert(entry.id().to_owned()) {
             continue;
         }
@@ -51,11 +53,16 @@ fn scan() -> Vec<App> {
         {
             continue;
         }
-        if entry.not_show_in().is_some_and(|not| not.iter().any(|d| desktops.contains(d))) {
+        if entry
+            .not_show_in()
+            .is_some_and(|not| not.iter().any(|d| desktops.contains(d)))
+        {
             continue;
         }
         let Some(exec) = entry.exec() else { continue };
-        let Some(name) = entry.name(&locales).map(|n| n.into_owned()) else { continue };
+        let Some(name) = entry.name(&locales).map(|n| n.into_owned()) else {
+            continue;
+        };
 
         let generic = entry.generic_name(&locales).map(|g| g.into_owned()).unwrap_or_default();
         let comment = entry.comment(&locales).map(|c| c.into_owned()).unwrap_or_default();
@@ -91,7 +98,13 @@ fn find_icon(icon: &str, theme: Option<&str>) -> Option<PathBuf> {
         let p = PathBuf::from(icon);
         return p.exists().then_some(p);
     }
-    let lookup = |theme: &str| freedesktop_icons::lookup(icon).with_size(48).with_theme(theme).with_cache().find();
+    let lookup = |theme: &str| {
+        freedesktop_icons::lookup(icon)
+            .with_size(48)
+            .with_theme(theme)
+            .with_cache()
+            .find()
+    };
     theme
         .and_then(lookup)
         .or_else(|| lookup("hicolor"))
@@ -130,7 +143,11 @@ fn shell_quote(s: &str) -> String {
 /// Launch through umbriel, so the app gets its own systemd scope and an
 /// activation token (focus on open). Terminal apps run in `terminal`.
 pub async fn launch(app: App, terminal: String) -> Result<(), String> {
-    let command = if app.terminal { format!("{terminal} -e {}", app.command) } else { app.command };
+    let command = if app.terminal {
+        format!("{terminal} -e {}", app.command)
+    } else {
+        app.command
+    };
     super::umbriel::request(json!({"cmd": "action", "action": "spawn", "command": command}))
         .await
         .map(|_| ())

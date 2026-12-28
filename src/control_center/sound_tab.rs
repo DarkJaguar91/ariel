@@ -53,7 +53,9 @@ impl SoundTab {
         let input = self.devices(cfg, Kind::Input, &audio.inputs, audio.input(), max);
 
         let apps: Element<'_, super::Message> = if audio.apps.is_empty() {
-            theme::label("No apps are playing sound", cfg).color(cfg.colors.muted).into()
+            theme::label("No apps are playing sound", cfg)
+                .color(cfg.colors.muted)
+                .into()
         } else {
             Column::with_children(audio.apps.iter().map(|a| {
                 let target = Target::App(a.index);
@@ -62,9 +64,12 @@ impl SoundTab {
                     false => format!("{} · {}", a.app, a.title),
                 };
                 column![
-                    row![ui::icon(cfg, APP).size(cfg.font.size), theme::label(ui::truncate(&name, 38), cfg)]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
+                    row![
+                        ui::icon(cfg, APP).size(cfg.font.size),
+                        theme::label(ui::truncate(&name, 38), cfg)
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                     self.volume_row(cfg, target, a.volume, a.muted, max, (SPEAKER, SPEAKER_MUTED)),
                 ]
                 .spacing(4)

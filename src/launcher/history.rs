@@ -27,7 +27,10 @@ fn path() -> PathBuf {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 impl History {
@@ -56,7 +59,9 @@ impl History {
 
     /// Higher for apps launched often and recently; 0 for never.
     pub fn score(&self, id: &str) -> f64 {
-        self.entries.get(id).map_or(0.0, |e| weight(now().saturating_sub(e.last)) * f64::from(e.count))
+        self.entries
+            .get(id)
+            .map_or(0.0, |e| weight(now().saturating_sub(e.last)) * f64::from(e.count))
     }
 }
 

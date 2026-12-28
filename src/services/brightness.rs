@@ -12,7 +12,10 @@ const BACKLIGHT: &str = "/sys/class/backlight";
 fn find(device: Option<&str>) -> Result<PathBuf, String> {
     if let Some(name) = device {
         let path = Path::new(BACKLIGHT).join(name);
-        return path.exists().then_some(path).ok_or_else(|| format!("no backlight {name:?}"));
+        return path
+            .exists()
+            .then_some(path)
+            .ok_or_else(|| format!("no backlight {name:?}"));
     }
     let mut all: Vec<_> = fs::read_dir(BACKLIGHT)
         .map_err(|e| format!("{BACKLIGHT}: {e}"))?
@@ -56,12 +59,20 @@ struct Device {
 
 fn device(device: Option<&str>) -> Result<Device, String> {
     let path = find(device)?;
-    let name = path.file_name().and_then(|n| n.to_str()).ok_or("bad device name")?.to_owned();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("bad device name")?
+        .to_owned();
     let max = read(&path, "max_brightness")?;
     if max == 0 {
         return Err(format!("{name}: max_brightness is 0"));
     }
-    Ok(Device { raw: read(&path, "brightness")?, name, max })
+    Ok(Device {
+        raw: read(&path, "brightness")?,
+        name,
+        max,
+    })
 }
 
 fn percent(raw: u32, max: u32) -> u8 {

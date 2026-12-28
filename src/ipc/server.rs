@@ -26,7 +26,9 @@ async fn serve(out: &mut Sender<Command>) -> Result<(), String> {
     let listener = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
 
     loop {
-        let Ok((stream, _)) = listener.accept().await else { continue };
+        let Ok((stream, _)) = listener.accept().await else {
+            continue;
+        };
         let (r, mut w) = stream.into_split();
         let mut line = String::new();
         if BufReader::new(r).read_line(&mut line).await.is_err() {

@@ -3,9 +3,9 @@
 
 pub mod apps;
 pub mod battery;
-pub mod brightness;
 pub mod bluetooth;
 pub mod bluetooth_agent;
+pub mod brightness;
 mod dbus;
 pub mod idle;
 pub mod logind;
@@ -14,5 +14,5 @@ pub mod network;
 pub mod performance;
 pub mod power_profile;
 pub mod sound;
-pub mod wifi;
 pub mod umbriel;
+pub mod wifi;

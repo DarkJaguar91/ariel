@@ -67,7 +67,13 @@ pub async fn act(bus: String, action: Action) -> Result<(), String> {
 
 async fn snapshot(conn: Connection) -> Option<Player> {
     let reply = conn
-        .call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "ListNames", &())
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "ListNames",
+            &(),
+        )
         .await
         .ok()?;
     let mut names: Vec<String> = reply.body().deserialize().ok()?;
@@ -76,7 +82,9 @@ async fn snapshot(conn: Connection) -> Option<Player> {
 
     let mut players = Vec::new();
     for name in names {
-        let Ok(props) = dbus::get_all(&conn, &name, PATH, PLAYER).await else { continue };
+        let Ok(props) = dbus::get_all(&conn, &name, PATH, PLAYER).await else {
+            continue;
+        };
         let status = props.get::<String>("PlaybackStatus").unwrap_or_default();
         let meta: HashMap<String, OwnedValue> = props.get("Metadata").unwrap_or_default();
         let meta = dbus::Props::from(meta);

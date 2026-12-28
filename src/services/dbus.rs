@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 use zbus::message::Type;
-use zbus::{OwnedObjectPath, OwnedVariant as OwnedValue};
 use zbus::{Connection, MatchRule, MessageStream};
+use zbus::{OwnedObjectPath, OwnedVariant as OwnedValue};
 
 /// Signals often come in bursts (one per changed object); wait this long for
 /// the burst to settle before re-reading.
@@ -43,13 +43,26 @@ impl From<HashMap<String, OwnedValue>> for Props {
 
 pub async fn get_all(conn: &Connection, dest: &str, path: &str, iface: &str) -> zbus::Result<Props> {
     let reply = conn
-        .call_method(Some(dest), path, Some("org.freedesktop.DBus.Properties"), "GetAll", &(iface,))
+        .call_method(
+            Some(dest),
+            path,
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &(iface,),
+        )
         .await?;
     let map: HashMap<String, OwnedValue> = reply.body().deserialize()?;
     Ok(map.into())
 }
 
-pub async fn set(conn: &Connection, dest: &str, path: &str, iface: &str, key: &str, value: OwnedValue) -> zbus::Result<()> {
+pub async fn set(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    key: &str,
+    value: OwnedValue,
+) -> zbus::Result<()> {
     conn.call_method(
         Some(dest),
         path,
@@ -77,7 +90,9 @@ where
     Fut: Future<Output = Option<T>> + Send,
 {
     let rules = move || -> zbus::Result<Vec<MatchRule<'static>>> {
-        Ok(vec![MatchRule::builder().msg_type(Type::Signal).sender(sender).build()?])
+        Ok(vec![
+            MatchRule::builder().msg_type(Type::Signal).sender(sender).build()?,
+        ])
     };
     watch_rules(sender, Bus::System, rules, snapshot)
 }

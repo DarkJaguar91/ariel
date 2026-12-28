@@ -21,10 +21,10 @@
 
 mod fan;
 
-use super::{Kind, kind, tiled, tiles};
-use crate::config::expand_home;
 use super::tiles::Prepared;
+use super::{Kind, kind, tiled, tiles};
 use crate::app;
+use crate::config::expand_home;
 use crate::config::{Config, WallpaperFit};
 use iced::keyboard::{self, key};
 use iced::widget::{column, container, image, stack};
@@ -108,7 +108,9 @@ pub enum Message {
     /// A card was clicked: select it, or apply it if it's selected.
     Clicked(usize),
     /// Apply the selected card here, or on every output.
-    Apply { all: bool },
+    Apply {
+        all: bool,
+    },
     Thumb {
         session: u64,
         index: usize,
@@ -225,7 +227,9 @@ impl Selector {
             Message::Preview { file, result } => {
                 match result {
                     // Only if it's still what's selected; a newer one is on its way otherwise.
-                    Ok(prepared) if self.is_open() && self.entries.get(self.selected).is_some_and(|e| e.path == file) => {
+                    Ok(prepared)
+                        if self.is_open() && self.entries.get(self.selected).is_some_and(|e| e.path == file) =>
+                    {
                         self.preview = Some((file, prepared));
                     }
                     Ok(_) => {}
@@ -248,12 +252,16 @@ impl Selector {
         self.working = false;
         self.preview = None;
 
-        let dirs = [expand_home(cfg.wallpaper.images.trim()), expand_home(cfg.wallpaper.videos.trim())];
+        let dirs = [
+            expand_home(cfg.wallpaper.images.trim()),
+            expand_home(cfg.wallpaper.videos.trim()),
+        ];
         let (tw, th) = self.thumb_size;
         self.entries = scan(&dirs)
             .into_iter()
             .map(|(path, video)| Entry {
-                thumb: tiles::cached_thumbnail(&path, tw, th).map_or(Thumb::Pending, |p| Thumb::Ready(image::Handle::from_path(p))),
+                thumb: tiles::cached_thumbnail(&path, tw, th)
+                    .map_or(Thumb::Pending, |p| Thumb::Ready(image::Handle::from_path(p))),
                 path,
                 video,
             })
@@ -290,7 +298,9 @@ impl Selector {
 
     /// Start the selected video behind the cards (replacing any other).
     fn play_video(&mut self, cfg: &Config) {
-        let Some(entry) = self.entries.get(self.selected) else { return };
+        let Some(entry) = self.entries.get(self.selected) else {
+            return;
+        };
         if !entry.video {
             self.video = None;
             return;
@@ -346,8 +356,14 @@ impl Selector {
     }
 
     fn apply(&mut self, all: bool) -> Task<app::Message> {
-        let Some(entry) = self.entries.get(self.selected) else { return Task::none() };
-        let outputs = if all { None } else { self.output.clone().map(|o| vec![o]) };
+        let Some(entry) = self.entries.get(self.selected) else {
+            return Task::none();
+        };
+        let outputs = if all {
+            None
+        } else {
+            self.output.clone().map(|o| vec![o])
+        };
         let choose = Task::done(app::Message::Wallpaper(super::Message::Choose {
             outputs,
             file: entry.path.clone(),
@@ -378,18 +394,23 @@ impl Selector {
     }
 
     fn make_preview(&mut self, fit: WallpaperFit) -> Task<app::Message> {
-        let Some(entry) = self.entries.get(self.selected) else { return Task::none() };
+        let Some(entry) = self.entries.get(self.selected) else {
+            return Task::none();
+        };
         if self.preview.as_ref().is_some_and(|(f, _)| *f == entry.path) {
             return Task::none();
         }
         let (file, video, (w, h)) = (entry.path.clone(), entry.video, self.size);
         let source = file.clone();
-        Task::perform(blocking(move || tiles::preview_in_child(&source, video, w, h, fit)), move |result| {
-            app::Message::WallpaperSelector(Message::Preview {
-                file: file.clone(),
-                result,
-            })
-        })
+        Task::perform(
+            blocking(move || tiles::preview_in_child(&source, video, w, h, fit)),
+            move |result| {
+                app::Message::WallpaperSelector(Message::Preview {
+                    file: file.clone(),
+                    result,
+                })
+            },
+        )
     }
 
     /// The background surface: the selected card as it would look.
@@ -419,11 +440,15 @@ impl Selector {
             _ => {}
         }
         layers.extend(current.map(|(_, p)| tiled(p)));
-        container(iced::widget::Stack::with_children(layers).width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| container::Style::default().background(Color::BLACK))
-            .into()
+        container(
+            iced::widget::Stack::with_children(layers)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| container::Style::default().background(Color::BLACK))
+        .into()
     }
 
     /// The cards and hints, over a transparent background.
@@ -443,22 +468,34 @@ impl Selector {
             })
             .collect();
         let title = selected.map(|e| {
-            let name = e.path.file_stem().unwrap_or(e.path.as_os_str()).to_string_lossy().into_owned();
+            let name = e
+                .path
+                .file_stem()
+                .unwrap_or(e.path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
             if e.video { format!("\u{f0567}  {name}") } else { name }
         });
         let fan = fan::Fan::new(cards, self.selected, cfg, Message::Clicked, Message::Move).title(title);
 
         let top: Element<'_, Message> = if self.entries.is_empty() {
             let dirs = format!("No wallpapers in {} or {}", cfg.wallpaper.images, cfg.wallpaper.videos);
-            container(column![hint(dirs, cfg, 1.2), hint("Esc to close".into(), cfg, 1.0)].spacing(6).align_x(iced::Alignment::Center))
-                .center(Length::Fill)
-                .into()
+            container(
+                column![hint(dirs, cfg, 1.2), hint("Esc to close".into(), cfg, 1.0)]
+                    .spacing(6)
+                    .align_x(iced::Alignment::Center),
+            )
+            .center(Length::Fill)
+            .into()
         } else {
             let mut keys = String::from("←  →  browse    Enter  apply    Esc  cancel");
             if self.multiple_outputs {
                 keys.push_str("    Shift+Enter  all screens");
             }
-            container(hint(keys, cfg, 1.0)).center_x(Length::Fill).padding(24).into()
+            container(hint(keys, cfg, 1.0))
+                .center_x(Length::Fill)
+                .padding(24)
+                .into()
         };
 
         stack![fan, top].into()
@@ -468,8 +505,12 @@ impl Selector {
 /// Muted text with a shadow, readable over any wallpaper.
 fn hint<'a>(text: String, cfg: &Config, scale: f32) -> Element<'a, Message> {
     let size = cfg.font.size * scale;
-    let shadow = crate::theme::label(text.clone(), cfg).size(size).color(Color::from_rgba(0.0, 0.0, 0.0, 0.7));
-    let label = crate::theme::label(text, cfg).size(size).color(Color::from_rgba(1.0, 1.0, 1.0, 0.85));
+    let shadow = crate::theme::label(text.clone(), cfg)
+        .size(size)
+        .color(Color::from_rgba(0.0, 0.0, 0.0, 0.7));
+    let label = crate::theme::label(text, cfg)
+        .size(size)
+        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85));
     stack![container(shadow).padding(iced::Padding::ZERO.top(1).left(1)), label].into()
 }
 
@@ -480,7 +521,9 @@ fn ring_distance(a: usize, b: usize, n: usize) -> usize {
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| Err(e.to_string()))
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
 }
 
 /// Pictures and videos under each directory (subfolders too, hidden ones
@@ -561,13 +604,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ariel-selector-{}", std::process::id()));
         let sub = dir.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
-        for (name, len) in [("b.png", 1), ("A.jpg", 1), ("empty.jpg", 0), ("notes.txt", 1), (".hidden.png", 1)] {
+        for (name, len) in [
+            ("b.png", 1),
+            ("A.jpg", 1),
+            ("empty.jpg", 0),
+            ("notes.txt", 1),
+            (".hidden.png", 1),
+        ] {
             std::fs::write(dir.join(name), vec![0; len]).unwrap();
         }
         std::fs::write(sub.join("clip.mp4"), [0]).unwrap();
         let found = scan(&[dir.clone(), sub.clone()]);
-        let names: Vec<_> = found.iter().map(|(p, v)| (p.file_name().unwrap().to_str().unwrap().to_owned(), *v)).collect();
-        assert_eq!(names, [("A.jpg".into(), false), ("b.png".into(), false), ("clip.mp4".into(), true)]);
+        let names: Vec<_> = found
+            .iter()
+            .map(|(p, v)| (p.file_name().unwrap().to_str().unwrap().to_owned(), *v))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("A.jpg".into(), false),
+                ("b.png".into(), false),
+                ("clip.mp4".into(), true)
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

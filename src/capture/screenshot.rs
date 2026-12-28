@@ -218,7 +218,9 @@ impl Screenshot {
         let border = cfg.colors.surface;
         let picture = responsive(move |space| {
             // Fit the space, never larger than one pixel per logical pixel.
-            let fit = ((space.width - 2.0 * MARGIN) / w).min((space.height - 2.0 * MARGIN) / h).clamp(0.01, 1.0);
+            let fit = ((space.width - 2.0 * MARGIN) / w)
+                .min((space.height - 2.0 * MARGIN) / h)
+                .clamp(0.01, 1.0);
             let framed = container(tiled(&shot.tiles))
                 .width(w * fit)
                 .height(h * fit)
@@ -238,7 +240,9 @@ impl Screenshot {
             let content = row![
                 theme::label(icon, cfg),
                 theme::label(name, cfg),
-                theme::label(key, cfg).color(cfg.colors.muted).size(cfg.font.size * 0.85),
+                theme::label(key, cfg)
+                    .color(cfg.colors.muted)
+                    .size(cfg.font.size * 0.85),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
@@ -276,7 +280,9 @@ impl Screenshot {
 /// stdin. Stores it, cuts the display tiles, and tells the shell.
 pub fn child_main(args: &[String]) -> ExitCode {
     let result = (|| {
-        let [dir, socket] = args else { return Err("usage: ariel __screenshot <dir> <socket>".to_owned()) };
+        let [dir, socket] = args else {
+            return Err("usage: ariel __screenshot <dir> <socket>".to_owned());
+        };
         let dir = Path::new(dir);
         let mut png = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut png).map_err(|e| e.to_string())?;
@@ -327,7 +333,11 @@ fn copy(png: &Path) -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .status()
         .map_err(|e| format!("wl-copy: {e}"))?;
-    if status.success() { Ok(()) } else { Err(format!("wl-copy: {status}")) }
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("wl-copy: {status}"))
+    }
 }
 
 fn notice(icon: &'static str, text: &'static str) -> Task<app::Message> {

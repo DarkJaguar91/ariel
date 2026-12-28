@@ -34,10 +34,7 @@ impl CpuTimes {
     }
 
     fn parse_line(line: &str) -> Option<Self> {
-        let fields: Vec<u64> = line
-            .split_whitespace()
-            .filter_map(|f| f.parse().ok())
-            .collect();
+        let fields: Vec<u64> = line.split_whitespace().filter_map(|f| f.parse().ok()).collect();
         // user nice system idle iowait irq softirq steal (guest is already in user)
         let total = fields.iter().take(8).sum();
         let idle = fields.get(3)? + fields.get(4).unwrap_or(&0);
@@ -121,7 +118,9 @@ pub fn cpu_model() -> Option<String> {
 /// Every hwmon temperature worth showing, labelled for people:
 /// (label, °C). Sensors that report nothing are skipped.
 pub fn temperatures() -> Vec<(String, f64)> {
-    let Ok(dir) = fs::read_dir("/sys/class/hwmon") else { return Vec::new() };
+    let Ok(dir) = fs::read_dir("/sys/class/hwmon") else {
+        return Vec::new();
+    };
     let mut out: Vec<(String, f64)> = dir
         .flatten()
         .filter_map(|e| {

@@ -7,8 +7,16 @@ use iced::{Element, Subscription};
 
 /// Nerd Font Material Design battery glyphs, 10% to 100%.
 const LEVELS: &[&str] = &[
-    "\u{f007a}", "\u{f007b}", "\u{f007c}", "\u{f007d}", "\u{f007e}",
-    "\u{f007f}", "\u{f0080}", "\u{f0081}", "\u{f0082}", "\u{f0079}",
+    "\u{f007a}",
+    "\u{f007b}",
+    "\u{f007c}",
+    "\u{f007d}",
+    "\u{f007e}",
+    "\u{f007f}",
+    "\u{f0080}",
+    "\u{f0081}",
+    "\u{f0082}",
+    "\u{f0079}",
 ];
 const CHARGING: &str = "\u{f0084}";
 const PLUGGED: &str = "\u{f06a5}";

@@ -143,7 +143,9 @@ impl Launcher {
             Message::Scrolled(offset, height) => self.scroll = (offset, height),
             Message::Activate(index) => {
                 let i = index.unwrap_or(self.selected);
-                let Some(&app) = self.results.get(i) else { return Task::none() };
+                let Some(&app) = self.results.get(i) else {
+                    return Task::none();
+                };
                 let app = self.apps[app].clone();
                 if let Some(h) = &mut self.history {
                     h.record(&app.id);
@@ -205,7 +207,9 @@ impl Launcher {
                 .enumerate()
                 .filter_map(|(i, a)| {
                     // The name counts double; other words only if the name misses.
-                    let s = score(&a.name).map(|s| f64::from(s) * 2.0).or_else(|| score(&a.search).map(f64::from))?;
+                    let s = score(&a.name)
+                        .map(|s| f64::from(s) * 2.0)
+                        .or_else(|| score(&a.search).map(f64::from))?;
                     Some((s + frecency(a) * 10.0, i))
                 })
                 .collect()
@@ -245,7 +249,9 @@ impl Launcher {
                 (true, true) => "No apps found",
                 (true, false) => "No matches",
             };
-            container(theme::label(msg, cfg).color(cfg.colors.muted)).padding(12).into()
+            container(theme::label(msg, cfg).color(cfg.colors.muted))
+                .padding(12)
+                .into()
         } else {
             scrollable(
                 Column::with_children(
@@ -276,7 +282,10 @@ impl Launcher {
             Some(p) if p.extension().is_some_and(|e| e == "svg") => {
                 svg(svg::Handle::from_path(p)).width(ICON_SIZE).height(ICON_SIZE).into()
             }
-            Some(p) => image(image::Handle::from_path(p)).width(ICON_SIZE).height(ICON_SIZE).into(),
+            Some(p) => image(image::Handle::from_path(p))
+                .width(ICON_SIZE)
+                .height(ICON_SIZE)
+                .into(),
             None => container(theme::label("\u{f003b}", cfg).size(ICON_SIZE * 0.8))
                 .width(ICON_SIZE)
                 .center_x(ICON_SIZE)
@@ -284,8 +293,16 @@ impl Launcher {
         };
         let mut text = column![theme::label(a.name.as_str(), cfg)];
         if !a.description.is_empty() {
-            let color = if selected { cfg.colors.background } else { cfg.colors.muted };
-            text = text.push(theme::label(a.description.as_str(), cfg).size(cfg.font.size * 0.85).color(color));
+            let color = if selected {
+                cfg.colors.background
+            } else {
+                cfg.colors.muted
+            };
+            text = text.push(
+                theme::label(a.description.as_str(), cfg)
+                    .size(cfg.font.size * 0.85)
+                    .color(color),
+            );
         }
         button(row![icon, text].spacing(12).align_y(Alignment::Center))
             .padding([6, 12])

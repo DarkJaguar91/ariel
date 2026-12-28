@@ -97,7 +97,9 @@ impl Recorder {
                 self.state = State::Picking;
                 Task::perform(
                     async {
-                        tokio::task::spawn_blocking(slurp).await.unwrap_or_else(|e| Err(e.to_string()))
+                        tokio::task::spawn_blocking(slurp)
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
                     },
                     picked,
                 )
@@ -124,13 +126,20 @@ impl Recorder {
                     if saved {
                         notice(VIDEO_ICON, "Recording saved")
                     } else {
-                        failed(&format!("record: nothing written to {} ({result:?}); see {}", file.display(), log_path().display()))
+                        failed(&format!(
+                            "record: nothing written to {} ({result:?}); see {}",
+                            file.display(),
+                            log_path().display()
+                        ))
                     }
                 }
                 // Ended by itself: it never got going, or the output went away.
                 State::Recording { pid: p, file, .. } if p == pid => {
                     let saved = std::fs::metadata(&file).is_ok_and(|m| m.len() > 0);
-                    eprintln!("ariel: record: wf-recorder stopped by itself ({result:?}); see {}", log_path().display());
+                    eprintln!(
+                        "ariel: record: wf-recorder stopped by itself ({result:?}); see {}",
+                        log_path().display()
+                    );
                     if saved {
                         notice(VIDEO_ICON, "Recording stopped")
                     } else {
@@ -168,7 +177,9 @@ impl Recorder {
             cmd.arg("-a");
         }
         cmd.args(r.options.split_whitespace());
-        let log = std::fs::File::create(log_path()).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+        let log = std::fs::File::create(log_path())
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
         // SAFETY: prctl is async-signal-safe, which is all pre_exec requires.
         // SIGINT, not KILL: wf-recorder still finishes the file if we die.

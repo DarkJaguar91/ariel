@@ -5,13 +5,13 @@
 
 pub mod server;
 
+use crate::capture::Mode;
+use crate::control_center::Tab;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
-use crate::capture::Mode;
-use crate::control_center::Tab;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -60,7 +60,9 @@ impl FromStr for Command {
 
     fn from_str(s: &str) -> Result<Self, String> {
         let s = s.trim();
-        let mode = |m: &str| Mode::from_name(m.trim()).ok_or_else(|| format!("unknown mode {:?} (window, region or screen)", m.trim()));
+        let mode = |m: &str| {
+            Mode::from_name(m.trim()).ok_or_else(|| format!("unknown mode {:?} (window, region or screen)", m.trim()))
+        };
         if let Some(m) = s.strip_prefix("screenshot ") {
             return mode(m).map(Command::Screenshot);
         }
@@ -123,7 +125,9 @@ pub fn send_to(path: &std::path::Path, cmd: &str) -> Result<(), String> {
     let mut stream = UnixStream::connect(path).map_err(|e| format!("{}: {e} (is ariel running?)", path.display()))?;
     writeln!(stream, "{cmd}").map_err(|e| e.to_string())?;
     let mut reply = String::new();
-    BufReader::new(stream).read_line(&mut reply).map_err(|e| e.to_string())?;
+    BufReader::new(stream)
+        .read_line(&mut reply)
+        .map_err(|e| e.to_string())?;
     match reply.trim() {
         "ok" => Ok(()),
         other => Err(other.strip_prefix("err ").unwrap_or(other).to_owned()),
@@ -139,12 +143,18 @@ mod tests {
         assert_eq!("volume-up\n".parse(), Ok(Command::VolumeUp));
         assert_eq!("brightness-down".parse(), Ok(Command::BrightnessDown));
         assert!("volume".parse::<Command>().is_err());
-        assert_eq!("control-center battery".parse(), Ok(Command::OpenControlCenter(Tab::Battery)));
+        assert_eq!(
+            "control-center battery".parse(),
+            Ok(Command::OpenControlCenter(Tab::Battery))
+        );
         assert!("control-center nope".parse::<Command>().is_err());
         assert_eq!("screenshot region".parse(), Ok(Command::Screenshot(Mode::Region)));
         assert!("screenshot".parse::<Command>().is_err());
         assert_eq!("record".parse(), Ok(Command::Record(None)));
         assert_eq!("record window".parse(), Ok(Command::Record(Some(Mode::Window))));
-        assert_eq!("screenshot-ready /a b".parse(), Ok(Command::ScreenshotReady(PathBuf::from("/a b"))));
+        assert_eq!(
+            "screenshot-ready /a b".parse(),
+            Ok(Command::ScreenshotReady(PathBuf::from("/a b")))
+        );
     }
 }

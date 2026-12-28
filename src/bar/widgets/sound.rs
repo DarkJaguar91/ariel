@@ -30,7 +30,10 @@ pub enum Message {
 
 impl SoundWidget {
     pub fn new() -> Self {
-        Self { audio: None, scrolled: 0.0 }
+        Self {
+            audio: None,
+            scrolled: 0.0,
+        }
     }
 
     pub fn audio(&self) -> Option<&Audio> {

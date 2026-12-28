@@ -10,7 +10,11 @@ pub fn service(configured: Option<&str>) -> String {
     if let Some(s) = configured {
         return s.to_owned();
     }
-    if std::path::Path::new("/etc/pam.d/ariel").exists() { "ariel".into() } else { "login".into() }
+    if std::path::Path::new("/etc/pam.d/ariel").exists() {
+        "ariel".into()
+    } else {
+        "login".into()
+    }
 }
 
 pub fn authenticate(service: &str, user: &str, password: &str) -> Result<(), String> {
@@ -31,7 +35,10 @@ mod tests {
     #[ignore]
     fn wrong_password_is_rejected() {
         let user = std::env::var("USER").unwrap();
-        assert_eq!(authenticate(&service(None), &user, "definitely not it"), Err("Wrong password".into()));
+        assert_eq!(
+            authenticate(&service(None), &user, "definitely not it"),
+            Err("Wrong password".into())
+        );
     }
 
     #[test]

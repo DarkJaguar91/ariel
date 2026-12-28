@@ -30,10 +30,15 @@ enum Step {
 /// reports by index into this list.
 fn steps(cfg: &Config) -> Vec<(Step, u32)> {
     let i = &cfg.idle;
-    [(Step::Dim, i.dim), (Step::Lock, i.lock), (Step::ScreenOff, i.screen_off), (Step::Suspend, i.suspend)]
-        .into_iter()
-        .filter(|(_, t)| *t > 0)
-        .collect()
+    [
+        (Step::Dim, i.dim),
+        (Step::Lock, i.lock),
+        (Step::ScreenOff, i.screen_off),
+        (Step::Suspend, i.suspend),
+    ]
+    .into_iter()
+    .filter(|(_, t)| *t > 0)
+    .collect()
 }
 
 #[derive(Default)]
@@ -171,7 +176,11 @@ impl Idle {
 fn dpms(on: bool) -> Task<Message> {
     let action = if on { "dpms-on" } else { "dpms-off" };
     Task::perform(
-        async move { umbriel::request(json!({"cmd": "action", "action": action})).await.map(|_| ()) },
+        async move {
+            umbriel::request(json!({"cmd": "action", "action": action}))
+                .await
+                .map(|_| ())
+        },
         Message::Done,
     )
 }

@@ -58,7 +58,11 @@ impl BluetoothWidget {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let count = if connected.is_empty() { String::new() } else { connected.len().to_string() };
+        let count = if connected.is_empty() {
+            String::new()
+        } else {
+            connected.len().to_string()
+        };
         let text = format::fill(
             &cfg.bluetooth.format,
             &[("icon", icon), ("devices", &devices), ("count", &count)],

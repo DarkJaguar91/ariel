@@ -1,18 +1,27 @@
 //! Top-level state: owns the config, the widgets and one bar surface per output.
 
 use crate::bar;
-use crate::capture::{recording::{self, Recorder}, screenshot::{self, Screenshot}};
+use crate::bar::widgets::{
+    Kind, battery, bluetooth, clock, control_center as cc_button, launcher_button, network, performance,
+    recording as recording_widget, sound, workspaces,
+};
+use crate::capture::{
+    recording::{self, Recorder},
+    screenshot::{self, Screenshot},
+};
 use crate::config::{self, Config};
-use crate::ipc::{self, Command};
 use crate::control_center::{self, ControlCenter};
-use crate::launcher::{self, Launcher};
-use crate::wallpaper::{self, Wallpaper, selector::{self as wallpaper_selector, Selector}};
 use crate::idle;
+use crate::ipc::{self, Command};
+use crate::launcher::{self, Launcher};
 use crate::osd::{self, Osd};
-use crate::services::{brightness, mpris, sound as sound_service};
 use crate::services::umbriel;
+use crate::services::{brightness, mpris, sound as sound_service};
 use crate::theme;
-use crate::bar::widgets::{Kind, battery, bluetooth, clock, control_center as cc_button, launcher_button, network, performance, recording as recording_widget, sound, workspaces};
+use crate::wallpaper::{
+    self, Wallpaper,
+    selector::{self as wallpaper_selector, Selector},
+};
 use iced::window::Id;
 use iced::{Element, Subscription, Task, Theme, window};
 use iced_layershell::to_layer_message;
@@ -131,7 +140,9 @@ impl App {
             (Kind::Clock, self.clock.subscription().map(Message::Clock)),
             (
                 Kind::Recording,
-                self.recording.subscription(self.recorder.since().is_some()).map(Message::Recording),
+                self.recording
+                    .subscription(self.recorder.since().is_some())
+                    .map(Message::Recording),
             ),
             (Kind::Battery, self.battery.subscription().map(Message::Battery)),
             (Kind::Network, self.network.subscription().map(Message::Network)),
@@ -153,9 +164,10 @@ impl App {
                 self.config_error = Some(e);
                 Task::none()
             }
-            Message::Umbriel(umbriel::Event::Outputs(outputs)) => {
-                Task::batch([self.sync_bars(&outputs), self.wallpaper.set_outputs(&outputs, &self.config)])
-            }
+            Message::Umbriel(umbriel::Event::Outputs(outputs)) => Task::batch([
+                self.sync_bars(&outputs),
+                self.wallpaper.set_outputs(&outputs, &self.config),
+            ]),
             Message::Umbriel(umbriel::Event::Workspaces(list)) => {
                 self.update(Message::Workspaces(workspaces::Message::Updated(list)))
             }
@@ -222,7 +234,8 @@ impl App {
                     return Task::none();
                 }
                 let output = self.workspaces.focused_output();
-                self.osd.show(osd::Content::Brightness { percent }, output, &self.config)
+                self.osd
+                    .show(osd::Content::Brightness { percent }, output, &self.config)
             }
             Message::BrightnessChanged(Err(e)) => {
                 eprintln!("ariel: brightness: {e}");
@@ -367,11 +380,7 @@ impl App {
     /// Open a bar on each enabled output that lacks one; close bars whose
     /// output went away or was disabled.
     fn sync_bars(&mut self, outputs: &[umbriel::Output]) -> Task<Message> {
-        let wanted: HashSet<&str> = outputs
-            .iter()
-            .filter(|o| o.enabled)
-            .map(|o| o.name.as_str())
-            .collect();
+        let wanted: HashSet<&str> = outputs.iter().filter(|o| o.enabled).map(|o| o.name.as_str()).collect();
         let have: HashSet<String> = self.bars.values().cloned().collect();
 
         let mut tasks = Vec::new();
@@ -413,10 +422,16 @@ impl App {
             return self.screenshot.view(&self.config).map(Message::Screenshot);
         }
         if self.wallpaper_selector.background() == Some(id) {
-            return self.wallpaper_selector.background_view().map(Message::WallpaperSelector);
+            return self
+                .wallpaper_selector
+                .background_view()
+                .map(Message::WallpaperSelector);
         }
         if self.wallpaper_selector.window() == Some(id) {
-            return self.wallpaper_selector.view(&self.config).map(Message::WallpaperSelector);
+            return self
+                .wallpaper_selector
+                .view(&self.config)
+                .map(Message::WallpaperSelector);
         }
         if self.launcher.backdrop() == Some(id) {
             return crate::backdrop::view(Message::Launcher(launcher::Message::Dismiss));

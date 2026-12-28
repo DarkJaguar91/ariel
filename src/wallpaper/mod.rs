@@ -26,7 +26,6 @@ use crate::services::umbriel;
 use iced::widget::{Column, Row, image};
 use iced::window::{self, Id};
 use iced::{ContentFit, Element, Length, Subscription, Task, time};
-use tiles::Prepared;
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -34,6 +33,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+use tiles::Prepared;
 
 pub const NAMESPACE: &str = "ariel-wallpaper";
 
@@ -183,7 +183,9 @@ impl Wallpaper {
 
     /// Show the slot's current file with the right renderer.
     fn apply(&mut self, output: &str, cfg: &Config) -> Task<crate::app::Message> {
-        let Some(slot) = self.slots.get_mut(output) else { return Task::none() };
+        let Some(slot) = self.slots.get_mut(output) else {
+            return Task::none();
+        };
         let Some(file) = slot.current.clone() else {
             slot.stop_video();
             return close_surface(slot, &mut self.surfaces);
@@ -210,7 +212,11 @@ impl Wallpaper {
             Some(Kind::Image) => {
                 slot.stop_video();
                 slot.video_file = None;
-                let size = self.outputs.iter().find(|(n, _)| n == output).map_or((0, 0), |(_, s)| *s);
+                let size = self
+                    .outputs
+                    .iter()
+                    .find(|(n, _)| n == output)
+                    .map_or((0, 0), |(_, s)| *s);
                 let fit = cfg.wallpaper.fit;
                 // Prepare tiles first (cached after the first time); the
                 // surface opens once they exist. Re-done on every apply so
@@ -259,13 +265,21 @@ impl Wallpaper {
                 let outputs = outputs.unwrap_or_else(|| self.outputs.iter().map(|(n, _)| n.clone()).collect());
                 for output in outputs {
                     let over = configured(cfg, &output);
-                    self.choices.insert(output, Choice { file: file.clone(), over });
+                    self.choices.insert(
+                        output,
+                        Choice {
+                            file: file.clone(),
+                            over,
+                        },
+                    );
                 }
                 save_choices(&self.choices);
                 self.sync(cfg, false)
             }
             Message::Prepared { output, file, result } => {
-                let Some(slot) = self.slots.get_mut(&output) else { return Task::none() };
+                let Some(slot) = self.slots.get_mut(&output) else {
+                    return Task::none();
+                };
                 // A newer pick replaced this one meanwhile.
                 if slot.current.as_ref() != Some(&file) {
                     return Task::none();
@@ -345,9 +359,13 @@ pub fn lock_background(cfg: &Config, current: Option<PathBuf>) -> Option<PathBuf
     let src = current.or_else(|| cfg.wallpaper.path.as_deref().map(|p| expand_home(p.trim())))?;
     let image = match kind(&src)? {
         Kind::Image => src,
-        Kind::Video => tiles::video_still(&src).inspect_err(|e| eprintln!("ariel lock: background: {e}")).ok()?,
+        Kind::Video => tiles::video_still(&src)
+            .inspect_err(|e| eprintln!("ariel lock: background: {e}"))
+            .ok()?,
     };
-    tiles::fit_within(&image, 2048).inspect_err(|e| eprintln!("ariel lock: background: {e}")).ok()
+    tiles::fit_within(&image, 2048)
+        .inspect_err(|e| eprintln!("ariel lock: background: {e}"))
+        .ok()
 }
 
 impl Wallpaper {
@@ -404,7 +422,6 @@ fn configured(cfg: &Config, output: &str) -> Option<PathBuf> {
     }
     Some(expand_home(raw))
 }
-
 
 fn choices_path() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")

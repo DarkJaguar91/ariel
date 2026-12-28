@@ -67,14 +67,18 @@ async fn call<B: serde::Serialize + zbus::zvariant::DynamicType>(
     method: &str,
     body: &B,
 ) -> Result<zbus::Message, String> {
-    conn.call_method(Some(DEST), path, Some(iface), method, body).await.map_err(err)
+    conn.call_method(Some(DEST), path, Some(iface), method, body)
+        .await
+        .map_err(err)
 }
 
 async fn wifi_device(conn: &Connection) -> Option<String> {
     let reply = call(conn, ROOT, DEST, "GetDevices", &()).await.ok()?;
     let devices: Vec<OwnedObjectPath> = reply.body().deserialize().ok()?;
     for d in devices {
-        let props = dbus::get_all(conn, DEST, d.as_str(), "org.freedesktop.NetworkManager.Device").await.ok()?;
+        let props = dbus::get_all(conn, DEST, d.as_str(), "org.freedesktop.NetworkManager.Device")
+            .await
+            .ok()?;
         // NM_DEVICE_TYPE_WIFI
         if props.get::<u32>("DeviceType") == Some(2) {
             return Some(d.as_str().to_owned());
@@ -86,16 +90,34 @@ async fn wifi_device(conn: &Connection) -> Option<String> {
 /// SSID → saved connection path, for every saved wifi connection.
 async fn saved(conn: &Connection) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let Ok(reply) = call(conn, SETTINGS, "org.freedesktop.NetworkManager.Settings", "ListConnections", &()).await else {
+    let Ok(reply) = call(
+        conn,
+        SETTINGS,
+        "org.freedesktop.NetworkManager.Settings",
+        "ListConnections",
+        &(),
+    )
+    .await
+    else {
         return out;
     };
     let paths: Vec<OwnedObjectPath> = reply.body().deserialize().unwrap_or_default();
     for p in paths {
-        let Ok(reply) = call(conn, p.as_str(), "org.freedesktop.NetworkManager.Settings.Connection", "GetSettings", &()).await
+        let Ok(reply) = call(
+            conn,
+            p.as_str(),
+            "org.freedesktop.NetworkManager.Settings.Connection",
+            "GetSettings",
+            &(),
+        )
+        .await
         else {
             continue;
         };
-        let Ok(mut settings) = reply.body().deserialize::<HashMap<String, HashMap<String, OwnedVariant>>>() else {
+        let Ok(mut settings) = reply
+            .body()
+            .deserialize::<HashMap<String, HashMap<String, OwnedVariant>>>()
+        else {
             continue;
         };
         if let Some(ssid) = settings
@@ -138,7 +160,9 @@ async fn snapshot(conn: Connection) -> Option<Wifi> {
 
     let mut by_ssid: HashMap<String, Network> = HashMap::new();
     for ap in wireless.get::<Vec<OwnedObjectPath>>("AccessPoints").unwrap_or_default() {
-        let Ok(p) = dbus::get_all(&conn, DEST, ap.as_str(), AP).await else { continue };
+        let Ok(p) = dbus::get_all(&conn, DEST, ap.as_str(), AP).await else {
+            continue;
+        };
         let ssid = String::from_utf8_lossy(&p.get::<Vec<u8>>("Ssid").unwrap_or_default()).into_owned();
         // Hidden networks don't broadcast a name; they can't be picked here.
         if ssid.is_empty() {
@@ -167,7 +191,12 @@ async fn snapshot(conn: Connection) -> Option<Wifi> {
         }
     }
     let mut networks: Vec<Network> = by_ssid.into_values().collect();
-    networks.sort_by(|a, b| b.active.cmp(&a.active).then(b.strength.cmp(&a.strength)).then(a.ssid.cmp(&b.ssid)));
+    networks.sort_by(|a, b| {
+        b.active
+            .cmp(&a.active)
+            .then(b.strength.cmp(&a.strength))
+            .then(a.ssid.cmp(&b.ssid))
+    });
 
     Some(Wifi {
         device,
@@ -182,20 +211,36 @@ async fn snapshot(conn: Connection) -> Option<Wifi> {
 pub async fn scan(device: String) -> Result<(), String> {
     let conn = Connection::system().await.map_err(err)?;
     let options: HashMap<&str, Variant<'_>> = HashMap::new();
-    call(&conn, &device, WIRELESS, "RequestScan", &(options,)).await.map(|_| ())
+    call(&conn, &device, WIRELESS, "RequestScan", &(options,))
+        .await
+        .map(|_| ())
 }
 
 pub async fn disconnect(device: String) -> Result<(), String> {
     let conn = Connection::system().await.map_err(err)?;
-    call(&conn, &device, "org.freedesktop.NetworkManager.Device", "Disconnect", &()).await.map(|_| ())
+    call(
+        &conn,
+        &device,
+        "org.freedesktop.NetworkManager.Device",
+        "Disconnect",
+        &(),
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Delete a saved connection profile.
 pub async fn forget(saved: String) -> Result<(), String> {
     let conn = Connection::system().await.map_err(err)?;
-    call(&conn, &saved, "org.freedesktop.NetworkManager.Settings.Connection", "Delete", &())
-        .await
-        .map(|_| ())
+    call(
+        &conn,
+        &saved,
+        "org.freedesktop.NetworkManager.Settings.Connection",
+        "Delete",
+        &(),
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Connect to `network`: its saved profile if it has one, else a new
@@ -207,11 +252,17 @@ pub async fn connect(device: String, network: Network, password: Option<String>)
     let root = "/";
 
     if let Some(saved) = &network.saved {
-        let reply = call(&conn, ROOT, DEST, "ActivateConnection", &(
-            OwnedObjectPath::try_from(saved.as_str()).map_err(err)?,
-            OwnedObjectPath::try_from(device.as_str()).map_err(err)?,
-            OwnedObjectPath::try_from(root).map_err(err)?,
-        ))
+        let reply = call(
+            &conn,
+            ROOT,
+            DEST,
+            "ActivateConnection",
+            &(
+                OwnedObjectPath::try_from(saved.as_str()).map_err(err)?,
+                OwnedObjectPath::try_from(device.as_str()).map_err(err)?,
+                OwnedObjectPath::try_from(root).map_err(err)?,
+            ),
+        )
         .await?;
         let active: OwnedObjectPath = reply.body().deserialize().map_err(err)?;
         return wait_active(&conn, active.as_str()).await;
@@ -221,7 +272,11 @@ pub async fn connect(device: String, network: Network, password: Option<String>)
     match network.security {
         Security::Open => {}
         Security::Psk | Security::Sae => {
-            let key_mgmt = if network.security == Security::Sae { "sae" } else { "wpa-psk" };
+            let key_mgmt = if network.security == Security::Sae {
+                "sae"
+            } else {
+                "wpa-psk"
+            };
             let psk = password.unwrap_or_default();
             let mut sec = HashMap::new();
             sec.insert("key-mgmt", Variant::from(key_mgmt));
@@ -230,11 +285,17 @@ pub async fn connect(device: String, network: Network, password: Option<String>)
         }
         Security::Enterprise => return Err("enterprise (802.1X) networks aren't supported here yet".into()),
     }
-    let reply = call(&conn, ROOT, DEST, "AddAndActivateConnection", &(
-        settings,
-        OwnedObjectPath::try_from(device.as_str()).map_err(err)?,
-        OwnedObjectPath::try_from(network.ap.as_str()).map_err(err)?,
-    ))
+    let reply = call(
+        &conn,
+        ROOT,
+        DEST,
+        "AddAndActivateConnection",
+        &(
+            settings,
+            OwnedObjectPath::try_from(device.as_str()).map_err(err)?,
+            OwnedObjectPath::try_from(network.ap.as_str()).map_err(err)?,
+        ),
+    )
     .await?;
     let (profile, active): (OwnedObjectPath, OwnedObjectPath) = reply.body().deserialize().map_err(err)?;
     let result = wait_active(&conn, active.as_str()).await;
@@ -250,7 +311,10 @@ async fn wait_active(conn: &Connection, active: &str) -> Result<(), String> {
     for _ in 0..90 {
         // NM_ACTIVE_CONNECTION_STATE_*: 1 activating, 2 activated,
         // 3 deactivating, 4 deactivated. The object vanishes once it fails.
-        let state = dbus::get_all(conn, DEST, active, IFACE).await.ok().and_then(|p| p.get::<u32>("State"));
+        let state = dbus::get_all(conn, DEST, active, IFACE)
+            .await
+            .ok()
+            .and_then(|p| p.get::<u32>("State"));
         match state {
             Some(2) => return Ok(()),
             Some(3 | 4) | None => return Err("couldn't connect (wrong password?)".into()),

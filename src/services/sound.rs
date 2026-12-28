@@ -86,7 +86,10 @@ pub enum Target {
 
 /// Pieces of a refresh, sent back by libpulse callbacks.
 enum Part {
-    Server { output: Option<String>, input: Option<String> },
+    Server {
+        output: Option<String>,
+        input: Option<String>,
+    },
     Output(Device, ChannelVolumes),
     Input(Device, ChannelVolumes),
     App(AppStream, ChannelVolumes),
@@ -166,7 +169,11 @@ fn worker(events: UnboundedSender<Option<Audio>>) {
 
 /// Connect to the server and serve commands until the connection fails
 /// (`Err`) or the UI goes away (`Ok`).
-fn session(tx: &mpsc::Sender<Cmd>, rx: &mpsc::Receiver<Cmd>, events: &UnboundedSender<Option<Audio>>) -> Result<(), String> {
+fn session(
+    tx: &mpsc::Sender<Cmd>,
+    rx: &mpsc::Receiver<Cmd>,
+    events: &UnboundedSender<Option<Audio>>,
+) -> Result<(), String> {
     let mut mainloop = Mainloop::new().ok_or("can't create mainloop")?;
     let mut ctx = Context::new(&mainloop, "ariel").ok_or("can't create context")?;
     let notify = tx.clone();

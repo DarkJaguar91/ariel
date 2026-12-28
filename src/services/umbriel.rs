@@ -145,9 +145,7 @@ async fn listen(out: &mut Sender<Event>) -> Result<(), String> {
         }
     }
 
-    let stream = UnixStream::connect(socket_path())
-        .await
-        .map_err(|e| e.to_string())?;
+    let stream = UnixStream::connect(socket_path()).await.map_err(|e| e.to_string())?;
     let (r, mut w) = stream.into_split();
     let mut sub = json!({"cmd": "subscribe", "events": EVENTS}).to_string();
     sub.push('\n');
@@ -155,7 +153,11 @@ async fn listen(out: &mut Sender<Event>) -> Result<(), String> {
 
     let mut lines = BufReader::new(r).lines();
     while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-        let Ok(Envelope { event: Some(name), data: Some(data) }) = serde_json::from_str(&line) else {
+        let Ok(Envelope {
+            event: Some(name),
+            data: Some(data),
+        }) = serde_json::from_str(&line)
+        else {
             continue;
         };
         if let Some(ev) = decode(&name, data) {

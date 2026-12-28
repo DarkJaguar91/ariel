@@ -90,7 +90,9 @@ impl Performance {
             column![
                 heading(cfg, "CPU"),
                 theme::label(model, cfg).size(cfg.font.size * 0.85),
-                row![big(format!("{:.0}%", self.total)).width(72), history].spacing(8).align_y(Alignment::Center),
+                row![big(format!("{:.0}%", self.total)).width(72), history]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 cores,
             ]
             .spacing(8),
@@ -98,24 +100,39 @@ impl Performance {
 
         let gib = |kb: f64| kb / 1024.0 / 1024.0;
         let m = &self.memory;
-        let mem_pct = if m.total_kb > 0.0 { 100.0 * m.used_kb / m.total_kb } else { 0.0 };
+        let mem_pct = if m.total_kb > 0.0 {
+            100.0 * m.used_kb / m.total_kb
+        } else {
+            0.0
+        };
         let mut memory = column![
             heading(cfg, "Memory"),
-            stat(cfg, "RAM", format!("{:.1} / {:.1} GiB", gib(m.used_kb), gib(m.total_kb))),
+            stat(
+                cfg,
+                "RAM",
+                format!("{:.1} / {:.1} GiB", gib(m.used_kb), gib(m.total_kb))
+            ),
             ui::meter(cfg, mem_pct as f32, mem_pct > 90.0),
         ]
         .spacing(6);
         if m.swap_total_kb > 0.0 {
             let swap_pct = 100.0 * m.swap_used_kb / m.swap_total_kb;
             memory = memory
-                .push(stat(cfg, "Swap", format!("{:.1} / {:.1} GiB", gib(m.swap_used_kb), gib(m.swap_total_kb))))
+                .push(stat(
+                    cfg,
+                    "Swap",
+                    format!("{:.1} / {:.1} GiB", gib(m.swap_used_kb), gib(m.swap_total_kb)),
+                ))
                 .push(ui::meter(cfg, swap_pct as f32, false));
         }
 
         let temps = Row::with_children(self.temps.iter().map(|(name, t)| {
             column![
                 theme::label(format!("{t:.0}°"), cfg).size(cfg.font.size * 1.3),
-                text(name.as_str()).font(cfg.font()).size(cfg.font.size * 0.85).color(cfg.colors.muted),
+                text(name.as_str())
+                    .font(cfg.font())
+                    .size(cfg.font.size * 0.85)
+                    .color(cfg.colors.muted),
             ]
             .align_x(Alignment::Center)
             .width(Length::Fill)
@@ -131,7 +148,11 @@ impl Performance {
             cpu,
             card(cfg, memory),
             card(cfg, column![heading(cfg, "Temperatures"), temps].spacing(6)),
-            column![stat(cfg, "Load average", load), stat(cfg, "Uptime", ui::duration(self.uptime))].spacing(4),
+            column![
+                stat(cfg, "Load average", load),
+                stat(cfg, "Uptime", ui::duration(self.uptime))
+            ]
+            .spacing(4),
         ]
         .spacing(10)
         .into()

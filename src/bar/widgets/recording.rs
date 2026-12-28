@@ -27,9 +27,12 @@ impl RecordingWidget {
         } else {
             format!("{}:{:02}", secs / 60, secs % 60)
         };
-        let content = row![theme::label(ICON, cfg).color(cfg.colors.urgent), theme::label(time, cfg)]
-            .spacing(6)
-            .align_y(Alignment::Center);
+        let content = row![
+            theme::label(ICON, cfg).color(cfg.colors.urgent),
+            theme::label(time, cfg)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
         Some(
             button(content)
                 .padding([2, 8])

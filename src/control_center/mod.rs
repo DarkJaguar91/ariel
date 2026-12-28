@@ -58,7 +58,13 @@ pub enum Tab {
 
 impl Tab {
     /// Tabs in rail order.
-    const ALL: [Tab; 5] = [Tab::Overview, Tab::Connections(Page::Wifi), Tab::Sound, Tab::Performance, Tab::Battery];
+    const ALL: [Tab; 5] = [
+        Tab::Overview,
+        Tab::Connections(Page::Wifi),
+        Tab::Sound,
+        Tab::Performance,
+        Tab::Battery,
+    ];
     /// Everything `ariel msg control-center <name>` can open.
     const NAMED: [Tab; 6] = [
         Tab::Overview,
@@ -172,7 +178,10 @@ pub enum Message {
     Brightness(f32),
     BrightnessSet(Result<u8, String>),
     SetWifi(bool),
-    SetBluetooth { adapter: String, on: bool },
+    SetBluetooth {
+        adapter: String,
+        on: bool,
+    },
     ToggleMute,
     SetProfile(String),
     Media(Action),
@@ -235,9 +244,9 @@ impl ControlCenter {
                 Tab::Performance => subs.push(
                     time::every(Duration::from_secs(1)).map(|_| Message::Performance(performance::Message::Tick)),
                 ),
-                Tab::Battery => subs.push(
-                    time::every(Duration::from_secs(5)).map(|_| Message::Battery(battery::Message::Refresh)),
-                ),
+                Tab::Battery => {
+                    subs.push(time::every(Duration::from_secs(5)).map(|_| Message::Battery(battery::Message::Refresh)))
+                }
                 Tab::Connections(page) => subs.push(self.connections.subscription(page).map(Message::Connections)),
                 Tab::Overview | Tab::Sound => {}
             }
@@ -331,7 +340,10 @@ impl ControlCenter {
         self.tab = tab;
         Task::batch([
             leave,
-            Task::done(app::Message::SizeChange { id, size: size(cfg, tab) }),
+            Task::done(app::Message::SizeChange {
+                id,
+                size: size(cfg, tab),
+            }),
             self.enter(tab),
         ])
     }
@@ -349,7 +361,11 @@ impl ControlCenter {
 
     /// `tab`, unless this machine can't show it.
     fn available(&self, tab: Tab) -> Tab {
-        if tab == Tab::Battery && !self.has_battery { Tab::Overview } else { tab }
+        if tab == Tab::Battery && !self.has_battery {
+            Tab::Overview
+        } else {
+            tab
+        }
     }
 
     /// Start whatever a tab needs when it becomes visible.
@@ -397,7 +413,9 @@ impl ControlCenter {
                 .on_press(Message::Select(tab));
             tooltip(
                 b,
-                container(theme::label(tab.title(), cfg)).padding([4, 8]).style(theme::panel(cfg)),
+                container(theme::label(tab.title(), cfg))
+                    .padding([4, 8])
+                    .style(theme::panel(cfg)),
                 tooltip::Position::Right,
             )
             .into()

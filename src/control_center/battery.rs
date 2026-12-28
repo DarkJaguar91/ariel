@@ -99,7 +99,11 @@ impl BatteryTab {
         let summary = column![
             row![
                 theme::label(format!("{:.0}%", d.percent), cfg).size(cfg.font.size * 2.2),
-                column![theme::label(state, cfg), theme::label(left, cfg).color(cfg.colors.muted)].spacing(2),
+                column![
+                    theme::label(state, cfg),
+                    theme::label(left, cfg).color(cfg.colors.muted)
+                ]
+                .spacing(2),
             ]
             .spacing(14)
             .align_y(Alignment::Center),
@@ -132,10 +136,12 @@ impl BatteryTab {
                 let value = self.limit_drag.unwrap_or(f32::from(*end)).clamp(LIMIT_MIN, 100.0);
                 column![
                     row![
-                        slider(LIMIT_MIN..=100.0, value, |v| super::Message::Battery(Message::LimitDrag(v)))
-                            .step(LIMIT_STEP)
-                            .on_release(wrap(Message::LimitRelease))
-                            .style(theme::slider(cfg)),
+                        slider(LIMIT_MIN..=100.0, value, |v| super::Message::Battery(
+                            Message::LimitDrag(v)
+                        ))
+                        .step(LIMIT_STEP)
+                        .on_release(wrap(Message::LimitRelease))
+                        .style(theme::slider(cfg)),
                         theme::label(format!("{value:.0}%"), cfg)
                             .width(44)
                             .align_x(iced::alignment::Horizontal::Right),
@@ -150,13 +156,17 @@ impl BatteryTab {
                 .spacing(10)
                 .into()
             }
-            Limit::UPower { enabled, start, end } => button(theme::label(format!("Limit charging to {start}–{end}%"), cfg))
-                .padding([6, 12])
-                .width(Length::Fill)
-                .style(theme::tile(cfg, *enabled))
-                .on_press(wrap(Message::SetUPowerLimit(!enabled)))
+            Limit::UPower { enabled, start, end } => {
+                button(theme::label(format!("Limit charging to {start}–{end}%"), cfg))
+                    .padding([6, 12])
+                    .width(Length::Fill)
+                    .style(theme::tile(cfg, *enabled))
+                    .on_press(wrap(Message::SetUPowerLimit(!enabled)))
+                    .into()
+            }
+            Limit::Unsupported => theme::label("Not supported on this machine", cfg)
+                .color(cfg.colors.muted)
                 .into(),
-            Limit::Unsupported => theme::label("Not supported on this machine", cfg).color(cfg.colors.muted).into(),
         };
 
         let mut content = column![
@@ -170,9 +180,12 @@ impl BatteryTab {
             let buttons = Row::with_children(p.available.iter().map(|name| {
                 let (glyph, label) = ui::profile_label(name);
                 button(
-                    row![ui::icon(cfg, glyph).size(cfg.font.size * 1.2), theme::label(label, cfg).size(cfg.font.size * 0.85)]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
+                    row![
+                        ui::icon(cfg, glyph).size(cfg.font.size * 1.2),
+                        theme::label(label, cfg).size(cfg.font.size * 0.85)
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
                 )
                 .padding([6, 8])
                 .width(Length::Fill)

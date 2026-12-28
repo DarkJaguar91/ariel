@@ -35,7 +35,9 @@ pub fn view<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Element<'a, Message
         let max = f32::from(cfg.sound.max.max(100));
         let value = cc.volume_drag.unwrap_or(sink.volume as f32).min(max);
         let glyph = if sink.muted { MUTED } else { VOLUME };
-        let s = slider(0.0..=max, value, Message::Volume).step(1.0_f32).on_release(Message::VolumeReleased);
+        let s = slider(0.0..=max, value, Message::Volume)
+            .step(1.0_f32)
+            .on_release(Message::VolumeReleased);
         sliders = sliders.push(ui::slider_row(cfg, glyph, s, value));
     }
     if let Some(b) = cc.brightness {
@@ -44,7 +46,10 @@ pub fn view<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Element<'a, Message
         sliders = sliders.push(ui::slider_row(cfg, BRIGHTNESS, s, value));
     }
 
-    column![tile_rows, sliders, media_card(cc, ctx)].spacing(20).width(Length::Fill).into()
+    column![tile_rows, sliders, media_card(cc, ctx)]
+        .spacing(20)
+        .width(Length::Fill)
+        .into()
 }
 
 fn tiles<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Vec<Element<'a, Message>> {
@@ -58,7 +63,14 @@ fn tiles<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Vec<Element<'a, Messag
             (_, true) => "Not connected".to_owned(),
         };
         let glyph = if net.wifi_enabled { WIFI_ON } else { WIFI_OFF };
-        tiles.push(tile(cfg, glyph, "Wi-Fi", detail, net.wifi_enabled, Message::SetWifi(!net.wifi_enabled)));
+        tiles.push(tile(
+            cfg,
+            glyph,
+            "Wi-Fi",
+            detail,
+            net.wifi_enabled,
+            Message::SetWifi(!net.wifi_enabled),
+        ));
     }
     if let Some(bt) = ctx.bt {
         let connected = bt.connected();
@@ -77,7 +89,11 @@ fn tiles<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Vec<Element<'a, Messag
     }
     if let Some(sink) = ctx.audio.and_then(|a| a.output()) {
         let glyph = if sink.muted { MUTED } else { VOLUME };
-        let detail = if sink.muted { "Muted".to_owned() } else { sink.description.clone() };
+        let detail = if sink.muted {
+            "Muted".to_owned()
+        } else {
+            sink.description.clone()
+        };
         tiles.push(tile(cfg, glyph, "Sound", detail, !sink.muted, Message::ToggleMute));
     }
     if let Some(p) = &cc.profiles
@@ -85,7 +101,14 @@ fn tiles<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Vec<Element<'a, Messag
     {
         let (glyph, name) = ui::profile_label(&p.active);
         let press = Message::SetProfile(next.to_owned());
-        tiles.push(tile(cfg, glyph, "Power", name.to_owned(), p.active != "balanced", press));
+        tiles.push(tile(
+            cfg,
+            glyph,
+            "Power",
+            name.to_owned(),
+            p.active != "balanced",
+            press,
+        ));
     }
     tiles
 }
@@ -107,7 +130,11 @@ fn media_card<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Element<'a, Messa
             .style(theme::icon_button(cfg))
             .on_press_maybe(enabled.then_some(Message::Media(action)))
     };
-    let title = if p.title.is_empty() { "Unknown title" } else { p.title.as_str() };
+    let title = if p.title.is_empty() {
+        "Unknown title"
+    } else {
+        p.title.as_str()
+    };
     column![
         theme::label(ui::truncate(title, 40), cfg),
         theme::label(ui::truncate(&p.artist, 44), cfg).color(cfg.colors.muted),

@@ -160,7 +160,13 @@ type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedVal
 
 async fn snapshot(conn: Connection) -> Option<Bluetooth> {
     let reply = conn
-        .call_method(Some(DEST), "/", Some("org.freedesktop.DBus.ObjectManager"), "GetManagedObjects", &())
+        .call_method(
+            Some(DEST),
+            "/",
+            Some("org.freedesktop.DBus.ObjectManager"),
+            "GetManagedObjects",
+            &(),
+        )
         .await
         .ok()?;
     let mut objects: Objects = reply.body().deserialize().ok()?;

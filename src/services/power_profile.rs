@@ -31,9 +31,16 @@ pub fn events() -> impl Stream<Item = Option<Profiles>> {
 
 pub async fn set(profile: String) -> Result<(), String> {
     let conn = Connection::system().await.map_err(|e| e.to_string())?;
-    dbus::set(&conn, DEST, PATH, DEST, "ActiveProfile", OwnedValue::from(zbus::Str::from(profile)))
-        .await
-        .map_err(|e| e.to_string())
+    dbus::set(
+        &conn,
+        DEST,
+        PATH,
+        DEST,
+        "ActiveProfile",
+        OwnedValue::from(zbus::Str::from(profile)),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 async fn snapshot(conn: Connection) -> Option<Profiles> {

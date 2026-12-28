@@ -12,15 +12,27 @@ pub fn icon<'a>(cfg: &Config, glyph: &'a str) -> Text<'a> {
 
 /// Section heading, in the muted colour.
 pub fn heading<'a>(cfg: &Config, title: &'a str) -> Text<'a> {
-    theme::label(title, cfg).size(cfg.font.size * 0.85).color(cfg.colors.muted)
+    theme::label(title, cfg)
+        .size(cfg.font.size * 0.85)
+        .color(cfg.colors.muted)
 }
 
 /// Quick-settings tile: icon, name and a one-line detail.
-pub fn tile<'a>(cfg: &Config, glyph: &'a str, name: &'a str, detail: String, on: bool, press: Message) -> Element<'a, Message> {
+pub fn tile<'a>(
+    cfg: &Config,
+    glyph: &'a str,
+    name: &'a str,
+    detail: String,
+    on: bool,
+    press: Message,
+) -> Element<'a, Message> {
     button(
         row![
             icon(cfg, glyph),
-            column![theme::label(name, cfg), theme::label(truncate(&detail, 16), cfg).size(cfg.font.size * 0.85)],
+            column![
+                theme::label(name, cfg),
+                theme::label(truncate(&detail, 16), cfg).size(cfg.font.size * 0.85)
+            ],
         ]
         .spacing(10)
         .align_y(Alignment::Center),

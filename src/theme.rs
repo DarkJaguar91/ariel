@@ -61,7 +61,11 @@ pub fn pill(cfg: &Config, kind: Pill) -> impl Fn(&Theme, button::Status) -> butt
 pub fn tile(cfg: &Config, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style + 'static {
     let c = cfg.colors.clone();
     move |_, status| {
-        let (bg, fg) = if on { (c.accent, c.background) } else { (c.surface, c.foreground) };
+        let (bg, fg) = if on {
+            (c.accent, c.background)
+        } else {
+            (c.surface, c.foreground)
+        };
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(Background::Color(if hovered { lighten(bg, 0.08) } else { bg })),
@@ -79,7 +83,11 @@ pub fn icon_button(cfg: &Config) -> impl Fn(&Theme, button::Status) -> button::S
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: hovered.then_some(Background::Color(c.surface)),
-            text_color: if matches!(status, button::Status::Disabled) { c.muted } else { c.foreground },
+            text_color: if matches!(status, button::Status::Disabled) {
+                c.muted
+            } else {
+                c.foreground
+            },
             border: Border::default().rounded(8),
             ..button::Style::default()
         }
@@ -89,7 +97,11 @@ pub fn icon_button(cfg: &Config) -> impl Fn(&Theme, button::Status) -> button::S
 pub fn slider(cfg: &Config) -> impl Fn(&Theme, slider_widget::Status) -> slider_widget::Style + 'static {
     let c = cfg.colors.clone();
     move |_, status| {
-        let handle = if matches!(status, slider_widget::Status::Active) { c.foreground } else { lighten(c.foreground, 0.1) };
+        let handle = if matches!(status, slider_widget::Status::Active) {
+            c.foreground
+        } else {
+            lighten(c.foreground, 0.1)
+        };
         slider_widget::Style {
             rail: slider_widget::Rail {
                 backgrounds: (Background::Color(c.accent), Background::Color(c.surface)),

@@ -7,11 +7,11 @@ pub mod widgets;
 use crate::app::{App, Message};
 use crate::config::{Config, Position};
 use crate::theme;
-use widgets::Kind;
 use iced::alignment::Horizontal;
 use iced::widget::{container, row};
 use iced::{Alignment, Element, Length};
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
+use widgets::Kind;
 
 pub const NAMESPACE: &str = "ariel-bar";
 
@@ -49,15 +49,13 @@ pub fn view<'a>(app: &'a App, output: &'a str) -> Element<'a, Message> {
 
     let mut right = section(&cfg.bar.right);
     if let Some(err) = &app.config_error {
-        right = right.push(
-            iced::widget::tooltip(
-                theme::label("⚠ config", cfg).color(cfg.colors.urgent),
-                container(theme::label(err.as_str(), cfg))
-                    .padding(8)
-                    .style(container::bordered_box),
-                iced::widget::tooltip::Position::Bottom,
-            ),
-        );
+        right = right.push(iced::widget::tooltip(
+            theme::label("⚠ config", cfg).color(cfg.colors.urgent),
+            container(theme::label(err.as_str(), cfg))
+                .padding(8)
+                .style(container::bordered_box),
+            iced::widget::tooltip::Position::Bottom,
+        ));
     }
 
     // Surfaces are transparent (so the OSD can have rounded corners); the
@@ -95,6 +93,9 @@ fn widget<'a>(app: &'a App, kind: Kind, output: &str) -> Option<Element<'a, Mess
         Kind::Performance => app.performance.view(cfg).map(|e| e.map(Message::Performance)),
         Kind::ControlCenter => Some(app.control_center_button.view(cfg).map(Message::ControlCenterButton)),
         Kind::Launcher => Some(app.launcher_button.view(cfg).map(Message::LauncherButton)),
-        Kind::Recording => app.recording.view(app.recorder.since(), cfg).map(|e| e.map(Message::Recording)),
+        Kind::Recording => app
+            .recording
+            .view(app.recorder.since(), cfg)
+            .map(|e| e.map(Message::Recording)),
     }
 }

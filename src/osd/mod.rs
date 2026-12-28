@@ -19,10 +19,18 @@ const BRIGHTNESS: &[&str] = &["\u{f00de}", "\u{f00df}", "\u{f00e0}"];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Content {
-    Volume { percent: u32, muted: bool },
-    Brightness { percent: u8 },
+    Volume {
+        percent: u32,
+        muted: bool,
+    },
+    Brightness {
+        percent: u8,
+    },
     /// A one-line message: "Screenshot saved", "Recording failed"…
-    Notice { icon: &'static str, text: &'static str },
+    Notice {
+        icon: &'static str,
+        text: &'static str,
+    },
 }
 
 #[derive(Default)]
@@ -95,9 +103,12 @@ impl Osd {
             let size = cfg.font.size * 1.6;
             let bg = c.background;
             return container(
-                row![text(icon).font(cfg.font()).size(size).color(c.accent), theme::label(message, cfg)]
-                    .spacing(14)
-                    .align_y(Alignment::Center),
+                row![
+                    text(icon).font(cfg.font()).size(size).color(c.accent),
+                    theme::label(message, cfg)
+                ]
+                .spacing(14)
+                .align_y(Alignment::Center),
             )
             .padding([0, 20])
             .center(Length::Fill)
@@ -110,10 +121,16 @@ impl Osd {
         }
         let (icon, value, dim) = match content {
             Content::Volume { muted: true, percent } => (MUTED, percent as f32, true),
-            Content::Volume { percent, .. } => (crate::format::level_icon(VOLUME, f64::from(percent)), percent as f32, false),
-            Content::Brightness { percent } => {
-                (crate::format::level_icon(BRIGHTNESS, f64::from(percent)), f32::from(percent), false)
-            }
+            Content::Volume { percent, .. } => (
+                crate::format::level_icon(VOLUME, f64::from(percent)),
+                percent as f32,
+                false,
+            ),
+            Content::Brightness { percent } => (
+                crate::format::level_icon(BRIGHTNESS, f64::from(percent)),
+                f32::from(percent),
+                false,
+            ),
             Content::Notice { .. } => unreachable!("drawn above"),
         };
         let c = cfg.colors.clone();
@@ -128,13 +145,22 @@ impl Osd {
                 border: Border::default().rounded(3),
             });
         let size = cfg.font.size * 1.6;
-        let label = theme::label(format!("{value:.0}%"), cfg).width(44).align_x(iced::alignment::Horizontal::Right);
+        let label = theme::label(format!("{value:.0}%"), cfg)
+            .width(44)
+            .align_x(iced::alignment::Horizontal::Right);
 
         let bg = c.background;
         container(
-            row![text(icon).font(cfg.font()).size(size).color(if dim { c.muted } else { c.foreground }), bar, label]
-                .spacing(14)
-                .align_y(Alignment::Center),
+            row![
+                text(icon)
+                    .font(cfg.font())
+                    .size(size)
+                    .color(if dim { c.muted } else { c.foreground }),
+                bar,
+                label
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center),
         )
         .padding([0, 20])
         .center_y(Length::Fill)

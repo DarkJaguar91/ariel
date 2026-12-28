@@ -14,16 +14,19 @@
 //! since within a layer iced draws all meshes before all images.
 
 use crate::config::Config;
+use iced::advanced::Renderer as _;
 use iced::advanced::graphics::color;
 use iced::advanced::graphics::mesh::{self, Indexed, Mesh, SolidVertex2D};
+use iced::advanced::image::Renderer as _;
 use iced::advanced::layout::{self, Layout};
+use iced::advanced::text::Renderer as _;
 use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, mouse, renderer, text};
-use iced::advanced::image::Renderer as _;
-use iced::advanced::text::Renderer as _;
-use iced::advanced::Renderer as _;
 use iced::widget::image;
-use iced::{Color, Element, Event, Font, Length, Pixels, Point, Radians, Rectangle, Size, Transformation, Vector, alignment, window};
+use iced::{
+    Color, Element, Event, Font, Length, Pixels, Point, Radians, Rectangle, Size, Transformation, Vector, alignment,
+    window,
+};
 use std::time::Instant;
 
 /// Cards shown on each side of the selected one.
@@ -278,7 +281,10 @@ impl<Message> Fan<'_, Message> {
         if n == 0 {
             return false;
         }
-        let dt = state.last_frame.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).min(1.0 / 20.0);
+        let dt = state
+            .last_frame
+            .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32())
+            .min(1.0 / 20.0);
         let mut moving = false;
 
         let to_go = -offset(self.selected, state.position, n);
@@ -290,7 +296,11 @@ impl<Message> Fan<'_, Message> {
         }
 
         for (i, h) in state.hover.iter_mut().enumerate() {
-            let target = if state.hovered == Some(i) && i != self.selected { 1.0 } else { 0.0 };
+            let target = if state.hovered == Some(i) && i != self.selected {
+                1.0
+            } else {
+                0.0
+            };
             let gap = target - *h;
             if gap.abs() > 0.005 {
                 *h += gap * (1.0 - (-dt * HOVER_SPEED).exp());
@@ -447,18 +457,32 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
             let at = Place::new(p.center, p.angle);
             let (hw, hh) = (p.width / 2.0, p.height / 2.0);
             let border = (p.width * 0.012).max(3.0);
-            let fade = |c: Color| Color { a: c.a * p.opacity, ..c };
+            let fade = |c: Color| Color {
+                a: c.a * p.opacity,
+                ..c
+            };
 
             renderer.with_layer(bounds, |r| {
                 let mut m = Builder::default();
                 // Soft shadow, a little below.
                 let shadow = Place::new(p.center + Vector::new(0.0, p.height * 0.04), p.angle);
-                m.rounded_rect(&shadow, hw, hh, RADIUS, fade(Color::from_rgba(0.0, 0.0, 0.0, 0.45)), p.height * 0.1);
+                m.rounded_rect(
+                    &shadow,
+                    hw,
+                    hh,
+                    RADIUS,
+                    fade(Color::from_rgba(0.0, 0.0, 0.0, 0.45)),
+                    p.height * 0.1,
+                );
                 // The frame: accent on the selected card.
                 let frame = mix(self.colors.frame, self.colors.accent, p.focus);
                 m.rounded_rect(&at, hw + border, hh + border, RADIUS, fade(frame), 1.0);
                 if card.image.is_none() {
-                    let fill = if card.failed { self.colors.failed } else { self.colors.placeholder };
+                    let fill = if card.failed {
+                        self.colors.failed
+                    } else {
+                        self.colors.placeholder
+                    };
                     m.rounded_rect(&at, hw, hh, RADIUS - border, fade(fill), 1.0);
                 }
                 m.draw(r, bounds);
@@ -484,11 +508,22 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
                     let size = (p.height * 0.09).max(14.0);
                     let corner = at.point(-hw + size * 0.9, -hh + size * 0.9);
                     let badge = Place::new(corner, p.angle);
-                    m.rounded_rect(&badge, size / 2.0, size / 2.0, size / 2.0, fade(Color::from_rgba(0.0, 0.0, 0.0, 0.6)), 1.0);
+                    m.rounded_rect(
+                        &badge,
+                        size / 2.0,
+                        size / 2.0,
+                        size / 2.0,
+                        fade(Color::from_rgba(0.0, 0.0, 0.0, 0.6)),
+                        1.0,
+                    );
                     // Upright: a tilted play triangle reads as an arrow.
                     let upright = Place::new(corner, 0.0);
                     let s = size * 0.22;
-                    let tri = [upright.point(-s * 0.7, -s), upright.point(s * 1.1, 0.0), upright.point(-s * 0.7, s)];
+                    let tri = [
+                        upright.point(-s * 0.7, -s),
+                        upright.point(s * 1.1, 0.0),
+                        upright.point(-s * 0.7, s),
+                    ];
                     let white = fade(Color::WHITE);
                     let v: Vec<u32> = tri.iter().map(|&pt| m.vertex(pt, white)).collect();
                     m.indices.extend(v);
@@ -513,7 +548,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
                     wrapping: text::Wrapping::None,
                 };
                 let at = Point::new(bounds.center_x(), y);
-                r.fill_text(text.clone(), at + Vector::new(1.0, 1.5), Color::from_rgba(0.0, 0.0, 0.0, 0.75), bounds);
+                r.fill_text(
+                    text.clone(),
+                    at + Vector::new(1.0, 1.5),
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.75),
+                    bounds,
+                );
                 r.fill_text(text, at, self.colors.text, bounds);
             });
         }
@@ -595,7 +635,8 @@ impl Builder {
         for i in 0..n {
             let j = (i + 1) % n;
             self.indices.extend([center, inner[i], inner[j]]);
-            self.indices.extend([inner[i], outer[i], outer[j], inner[i], outer[j], inner[j]]);
+            self.indices
+                .extend([inner[i], outer[i], outer[j], inner[i], outer[j], inner[j]]);
         }
     }
 
