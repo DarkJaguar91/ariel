@@ -40,7 +40,10 @@
           postFixup = ''
             patchelf --add-rpath ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)} $out/bin/ariel
           '';
-          meta.mainProgram = "ariel";
+          meta = {
+            mainProgram = "ariel";
+            license = pkgs.lib.licenses.mit;
+          };
         };
       });
 
