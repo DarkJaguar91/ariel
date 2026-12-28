@@ -1,11 +1,17 @@
 mod app;
+mod backdrop;
 mod bar;
 mod config;
+mod control_center;
 mod format;
+mod idle;
 mod ipc;
+mod launcher;
+mod lock;
 mod osd;
 mod services;
 mod theme;
+mod wallpaper;
 mod widgets;
 
 use app::App;
@@ -15,8 +21,10 @@ use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("msg") {
-        return ipc::client(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("msg") => return ipc::client(&args[1..]),
+        Some("lock") => return lock::run(),
+        _ => {}
     }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,

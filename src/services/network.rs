@@ -17,27 +17,51 @@ pub enum Network {
     Other { name: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub connection: Network,
+    /// Wifi radio switched on (software).
+    pub wifi_enabled: bool,
+    /// Wifi hardware present and not blocked by a hardware switch.
+    pub wifi_available: bool,
+}
+
 /// `None` means NetworkManager isn't running.
-pub fn events() -> impl Stream<Item = Option<Network>> {
+pub fn events() -> impl Stream<Item = Option<Status>> {
     dbus::watch(DEST, snapshot)
 }
 
-async fn snapshot(conn: Connection) -> Option<Network> {
+pub async fn set_wifi(on: bool) -> Result<(), String> {
+    let conn = Connection::system().await.map_err(|e| e.to_string())?;
+    dbus::set(&conn, DEST, ROOT, DEST, "WirelessEnabled", zbus::OwnedVariant::from(on))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn snapshot(conn: Connection) -> Option<Status> {
     let nm = dbus::get_all(&conn, DEST, ROOT, DEST).await.ok()?;
+    Some(Status {
+        wifi_enabled: nm.get::<bool>("WirelessEnabled").unwrap_or(false),
+        wifi_available: nm.get::<bool>("WirelessHardwareEnabled").unwrap_or(false),
+        connection: connection(&conn, &nm).await?,
+    })
+}
+
+async fn connection(conn: &Connection, nm: &dbus::Props) -> Option<Network> {
     let Some(primary) = nm.path("PrimaryConnection") else {
         // https://networkmanager.dev/docs/api/latest/nm-dbus-types.html#NMState
         let connecting = nm.get::<u32>("State") == Some(40);
         return Some(if connecting { Network::Connecting } else { Network::Disconnected });
     };
 
-    let active = dbus::get_all(&conn, DEST, &primary, "org.freedesktop.NetworkManager.Connection.Active")
+    let active = dbus::get_all(conn, DEST, &primary, "org.freedesktop.NetworkManager.Connection.Active")
         .await
         .ok()?;
     let name = active.get::<String>("Id").unwrap_or_default();
     let kind = active.get::<String>("Type").unwrap_or_default();
 
     Some(match kind.as_str() {
-        "802-11-wireless" => wifi(&conn, &active).await.unwrap_or(Network::Wifi { ssid: name, strength: 0 }),
+        "802-11-wireless" => wifi(conn, &active).await.unwrap_or(Network::Wifi { ssid: name, strength: 0 }),
         "802-3-ethernet" => Network::Wired { name },
         _ => Network::Other { name },
     })

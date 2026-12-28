@@ -27,6 +27,28 @@ pub struct Workspace {
 pub struct Output {
     pub name: String,
     pub enabled: bool,
+    #[serde(default = "one")]
+    pub scale: f64,
+    #[serde(default)]
+    pub logical_size: Size,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+impl Output {
+    /// Size in device pixels.
+    pub fn physical_size(&self) -> (u32, u32) {
+        let px = |v: u32| (f64::from(v) * self.scale).round() as u32;
+        (px(self.logical_size.width), px(self.logical_size.height))
+    }
 }
 
 #[derive(Debug, Clone)]

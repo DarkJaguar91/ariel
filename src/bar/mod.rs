@@ -7,7 +7,7 @@ use crate::widgets::Kind;
 use iced::alignment::Horizontal;
 use iced::widget::{container, row};
 use iced::{Alignment, Element, Length};
-use iced_layershell::reexport::{Anchor, Layer, NewLayerShellSettings, OutputOption};
+use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 
 pub const NAMESPACE: &str = "ariel-bar";
 
@@ -26,6 +26,9 @@ pub fn surface(output: &str, cfg: &Config) -> NewLayerShellSettings {
         layer: Layer::Top,
         anchor: anchor(cfg.bar.position),
         exclusive_zone: Some(cfg.bar.height as i32),
+        // The default is on_demand, which takes keyboard focus when the bar
+        // maps; the bar never needs the keyboard.
+        keyboard_interactivity: KeyboardInteractivity::None,
         output_option: OutputOption::OutputName(output.to_owned()),
         namespace: Some(NAMESPACE.into()),
         ..Default::default()
@@ -86,5 +89,7 @@ fn widget<'a>(app: &'a App, kind: Kind, output: &str) -> Option<Element<'a, Mess
         Kind::Network => app.network.view(cfg).map(|e| e.map(Message::Network)),
         Kind::Bluetooth => app.bluetooth.view(cfg).map(|e| e.map(Message::Bluetooth)),
         Kind::Performance => app.performance.view(cfg).map(|e| e.map(Message::Performance)),
+        Kind::ControlCenter => Some(app.control_center_button.view(cfg).map(Message::ControlCenterButton)),
+        Kind::Launcher => Some(app.launcher_button.view(cfg).map(Message::LauncherButton)),
     }
 }

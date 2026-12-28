@@ -26,6 +26,11 @@ pub struct Config {
     pub performance: Performance,
     pub brightness: Brightness,
     pub osd: Osd,
+    pub control_center: ControlCenter,
+    pub launcher: Launcher,
+    pub wallpaper: Wallpaper,
+    pub idle: Idle,
+    pub lock: Lock,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -273,6 +278,115 @@ pub enum OsdPosition {
     Top,
     Bottom,
     Center,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ControlCenter {
+    /// Horizontal placement; it opens on the bar's edge (top or bottom).
+    pub position: PanelPosition,
+    pub width: u32,
+}
+
+impl Default for ControlCenter {
+    fn default() -> Self {
+        Self {
+            position: PanelPosition::Right,
+            width: 380,
+        }
+    }
+}
+
+/// Seconds of inactivity before each step; 0 turns a step off. Video
+/// players and other idle inhibitors hold all of them back.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Idle {
+    pub dim: u32,
+    pub lock: u32,
+    pub screen_off: u32,
+    pub suspend: u32,
+    /// Lock when the machine is about to sleep (lid, menu, `systemctl suspend`).
+    pub lock_before_sleep: bool,
+    /// 0–1: how dark the dim step makes the screen.
+    pub dim_opacity: f32,
+}
+
+impl Default for Idle {
+    fn default() -> Self {
+        // Lock, screen-off and suspend match the Noctalia setup this replaces.
+        Self {
+            dim: 540,
+            lock: 600,
+            screen_off: 660,
+            suspend: 900,
+            lock_before_sleep: true,
+            dim_opacity: 0.6,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Lock {
+    /// PAM service to check the password with. Unset: `ariel` if
+    /// `/etc/pam.d/ariel` exists, else `login`.
+    pub pam_service: Option<String>,
+    /// Clock format on the lock screen (chrono strftime).
+    pub clock_format: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wallpaper {
+    /// Image, video, or a directory of them (slideshow). Unset: none.
+    pub path: Option<String>,
+    /// Per-output overrides, by output name.
+    pub outputs: HashMap<String, String>,
+    /// Seconds between slideshow changes; 0 keeps one until restart.
+    pub interval: u64,
+    pub fit: WallpaperFit,
+    /// Extra mpv options for video wallpapers.
+    pub video_options: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperFit {
+    /// Fill the screen, cropping the overflow.
+    #[default]
+    Cover,
+    /// Whole image visible, bars where the shapes differ.
+    Contain,
+    /// Stretch to the screen.
+    Fill,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Launcher {
+    /// Runs apps marked `Terminal=true`, as `<terminal> -e <command>`.
+    pub terminal: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for Launcher {
+    fn default() -> Self {
+        Self {
+            terminal: "kitty".into(),
+            width: 640,
+            height: 520,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelPosition {
+    Left,
+    Center,
+    Right,
 }
 
 impl Config {

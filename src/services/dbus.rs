@@ -61,6 +61,12 @@ pub async fn set(conn: &Connection, dest: &str, path: &str, iface: &str, key: &s
     .map(|_| ())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum Bus {
+    System,
+    Session,
+}
+
 /// Stream of snapshots of a system-bus service: one at start, then one after
 /// every burst of signals from `sender`. `snapshot` returns `None` when the
 /// service (or the hardware behind it) is unavailable.
@@ -70,10 +76,25 @@ where
     F: Fn(Connection) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Option<T>> + Send,
 {
+    let rules = move || -> zbus::Result<Vec<MatchRule<'static>>> {
+        Ok(vec![MatchRule::builder().msg_type(Type::Signal).sender(sender).build()?])
+    };
+    watch_rules(sender, Bus::System, rules, snapshot)
+}
+
+/// Like [`watch`], but on any bus and re-reading after signals matching any
+/// of `rules`. For services without one well-known name (MPRIS players).
+pub fn watch_rules<T, R, F, Fut>(label: &'static str, bus: Bus, rules: R, snapshot: F) -> impl Stream<Item = Option<T>>
+where
+    T: Send + 'static,
+    R: Fn() -> zbus::Result<Vec<MatchRule<'static>>> + Send + Sync + 'static,
+    F: Fn(Connection) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Option<T>> + Send,
+{
     stream::channel(4, move |mut out: Sender<Option<T>>| async move {
         loop {
-            if let Err(e) = follow(sender, &snapshot, &mut out).await {
-                eprintln!("ariel: {sender}: {e}");
+            if let Err(e) = follow(bus, &rules, &snapshot, &mut out).await {
+                eprintln!("ariel: {label}: {e}");
             }
             if out.is_closed() || out.send(None).await.is_err() {
                 return;
@@ -83,14 +104,21 @@ where
     })
 }
 
-async fn follow<T, F, Fut>(sender: &'static str, snapshot: &F, out: &mut Sender<Option<T>>) -> zbus::Result<()>
+async fn follow<T, R, F, Fut>(bus: Bus, rules: &R, snapshot: &F, out: &mut Sender<Option<T>>) -> zbus::Result<()>
 where
+    R: Fn() -> zbus::Result<Vec<MatchRule<'static>>>,
     F: Fn(Connection) -> Fut,
     Fut: Future<Output = Option<T>>,
 {
-    let conn = Connection::system().await?;
-    let rule = MatchRule::builder().msg_type(Type::Signal).sender(sender).build()?;
-    let mut signals = MessageStream::for_match_rule(rule, &conn, None).await?;
+    let conn = match bus {
+        Bus::System => Connection::system().await?,
+        Bus::Session => Connection::session().await?,
+    };
+    let mut streams = Vec::new();
+    for rule in rules()? {
+        streams.push(MessageStream::for_match_rule(rule, &conn, None).await?);
+    }
+    let mut signals = iced::futures::stream::select_all(streams);
 
     loop {
         let state = snapshot(conn.clone()).await;

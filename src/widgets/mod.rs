@@ -7,6 +7,8 @@
 pub mod battery;
 pub mod bluetooth;
 pub mod clock;
+pub mod control_center;
+pub mod launcher_button;
 pub mod network;
 pub mod performance;
 pub mod sound;
@@ -25,4 +27,7 @@ pub enum Kind {
     Network,
     Bluetooth,
     Performance,
+    #[serde(rename = "control-center")]
+    ControlCenter,
+    Launcher,
 }

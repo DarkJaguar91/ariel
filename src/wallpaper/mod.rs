@@ -1,0 +1,415 @@
+//! Wallpapers, one per output. Two renderers, picked per file:
+//! - Still images are drawn by ariel itself on a background layer surface,
+//!   reusing the GPU context it already has. Decoded once and uploaded; no
+//!   work while idle.
+//! - Videos go to mpvpaper (libmpv with hardware decoding straight into
+//!   OpenGL). Doing video in iced would mean copying every frame through the
+//!   CPU. mpvpaper runs with `--auto-pause`, dies with ariel (parent-death
+//!   signal) and is restarted per wallpaper change rather than left running a
+//!   long playlist.
+//!
+//! A configured path can be a file or a directory; a directory is a
+//! slideshow that picks a random file every `interval` seconds.
+//!
+//! Stills are pre-scaled and tiled first (see `tiles.rs`).
+
+mod tiles;
+
+use crate::config::Config;
+use crate::services::umbriel;
+use iced::widget::{Column, Row, image};
+use iced::window::{self, Id};
+use iced::{ContentFit, Element, Length, Subscription, Task, time};
+use tiles::Prepared;
+use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
+use std::collections::HashMap;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+pub const NAMESPACE: &str = "ariel-wallpaper";
+
+const IMAGES: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"];
+const VIDEOS: &[&str] = &["mp4", "mkv", "webm", "mov", "avi", "m4v", "gif"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Image,
+    Video,
+}
+
+fn kind(path: &Path) -> Option<Kind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if IMAGES.contains(&ext.as_str()) {
+        Some(Kind::Image)
+    } else if VIDEOS.contains(&ext.as_str()) {
+        Some(Kind::Video)
+    } else {
+        None
+    }
+}
+
+/// What one output shows.
+#[derive(Default)]
+struct Slot {
+    /// Configured file or directory.
+    source: PathBuf,
+    /// File being shown.
+    current: Option<PathBuf>,
+    /// Still image surface.
+    surface: Option<Id>,
+    /// Video process, and the file it's playing.
+    mpv: Option<Child>,
+    video_file: Option<PathBuf>,
+    /// Scaled tiles for `current`, once ready.
+    prepared: Option<(PathBuf, Prepared)>,
+}
+
+impl Slot {
+    fn stop_video(&mut self) {
+        if let Some(mut child) = self.mpv.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.stop_video();
+    }
+}
+
+#[derive(Default)]
+pub struct Wallpaper {
+    slots: HashMap<String, Slot>,
+    /// Still surface id → output.
+    surfaces: HashMap<Id, String>,
+    /// Outputs currently enabled, from umbriel, with their pixel size.
+    outputs: Vec<(String, (u32, u32))>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// Slideshow tick, or `ariel msg wallpaper-next`.
+    Next,
+    Prepared {
+        output: String,
+        file: PathBuf,
+        result: Result<Prepared, String>,
+    },
+}
+
+impl Wallpaper {
+    /// Which outputs exist changed.
+    pub fn set_outputs(&mut self, outputs: &[umbriel::Output], cfg: &Config) -> Task<crate::app::Message> {
+        self.outputs = outputs
+            .iter()
+            .filter(|o| o.enabled)
+            .map(|o| (o.name.clone(), o.physical_size()))
+            .collect();
+        self.sync(cfg, false)
+    }
+
+    /// Config changed (or outputs did): bring every output in line with it.
+    /// `advance` picks a new file for slideshows.
+    pub fn sync(&mut self, cfg: &Config, advance: bool) -> Task<crate::app::Message> {
+        let mut tasks = Vec::new();
+
+        // Outputs that went away, or lost their wallpaper.
+        let gone: Vec<String> = self
+            .slots
+            .keys()
+            .filter(|o| !self.outputs.iter().any(|(n, _)| n == *o) || source(cfg, o).is_none())
+            .cloned()
+            .collect();
+        for output in gone {
+            if let Some(slot) = self.slots.remove(&output) {
+                tasks.extend(slot.surface.map(|id| {
+                    self.surfaces.remove(&id);
+                    window::close(id)
+                }));
+            }
+        }
+
+        for (output, _) in self.outputs.clone() {
+            let Some(src) = source(cfg, &output) else { continue };
+            let slot = self.slots.entry(output.clone()).or_default();
+            let changed_source = slot.source != src;
+            let still_valid = slot.current.as_ref().is_some_and(|c| c.exists());
+            if changed_source || advance || !still_valid {
+                slot.source = src.clone();
+                let previous = slot.current.clone();
+                slot.current = pick(&src, previous.as_deref());
+            }
+            tasks.push(self.apply(&output, cfg));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Show the slot's current file with the right renderer.
+    fn apply(&mut self, output: &str, cfg: &Config) -> Task<crate::app::Message> {
+        let Some(slot) = self.slots.get_mut(output) else { return Task::none() };
+        let Some(file) = slot.current.clone() else {
+            slot.stop_video();
+            return close_surface(slot, &mut self.surfaces);
+        };
+        match kind(&file) {
+            Some(Kind::Video) => {
+                let running = slot.mpv.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+                if !running || slot_video_file(slot) != Some(&file) {
+                    slot.stop_video();
+                    match spawn_mpv(output, &file, &cfg.wallpaper.video_options) {
+                        Ok(child) => slot.mpv = Some(child),
+                        Err(e) => eprintln!("ariel: wallpaper: mpvpaper: {e}"),
+                    }
+                    slot.video_file = Some(file);
+                }
+                close_surface(slot, &mut self.surfaces)
+            }
+            Some(Kind::Image) => {
+                slot.stop_video();
+                slot.video_file = None;
+                let size = self.outputs.iter().find(|(n, _)| n == output).map_or((0, 0), |(_, s)| *s);
+                let fit = cfg.wallpaper.fit;
+                // Prepare tiles first (cached after the first time); the
+                // surface opens once they exist. Re-done on every apply so
+                // a changed fit or output size is picked up; cheap when cached.
+                let (output, file2) = (output.to_owned(), file.clone());
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || tiles::prepare(&file2, size.0, size.1, fit))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    move |result| {
+                        crate::app::Message::Wallpaper(Message::Prepared {
+                            output: output.clone(),
+                            file: file.clone(),
+                            result,
+                        })
+                    },
+                )
+            }
+            None => Task::none(),
+        }
+    }
+
+    pub fn closed(&mut self, id: Id) {
+        if let Some(output) = self.surfaces.remove(&id)
+            && let Some(slot) = self.slots.get_mut(&output)
+        {
+            slot.surface = None;
+        }
+    }
+
+    pub fn subscription(&self, cfg: &Config) -> Subscription<Message> {
+        let slideshow = self.slots.values().any(|s| s.source.is_dir());
+        if slideshow && cfg.wallpaper.interval > 0 {
+            time::every(Duration::from_secs(cfg.wallpaper.interval)).map(|_| Message::Next)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    pub fn update(&mut self, message: Message, cfg: &Config) -> Task<crate::app::Message> {
+        match message {
+            Message::Next => self.sync(cfg, true),
+            Message::Prepared { output, file, result } => {
+                let Some(slot) = self.slots.get_mut(&output) else { return Task::none() };
+                // A newer pick replaced this one meanwhile.
+                if slot.current.as_ref() != Some(&file) {
+                    return Task::none();
+                }
+                let prepared = match result {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("ariel: wallpaper: {e}");
+                        return Task::none();
+                    }
+                };
+                slot.prepared = Some((file, prepared));
+                if slot.surface.is_some() {
+                    return Task::none();
+                }
+                let id = Id::unique();
+                slot.surface = Some(id);
+                self.surfaces.insert(id, output.clone());
+                Task::done(crate::app::Message::NewLayerShell {
+                    settings: surface(&output),
+                    id,
+                })
+            }
+        }
+    }
+
+    pub fn owns(&self, id: Id) -> bool {
+        self.surfaces.contains_key(&id)
+    }
+
+    /// The tiles, each sized by its share of the screen so they meet
+    /// exactly at any scale.
+    pub fn view<'a, M: 'a>(&'a self, id: Id) -> Element<'a, M> {
+        let prepared = self
+            .surfaces
+            .get(&id)
+            .and_then(|o| self.slots.get(o))
+            .and_then(|s| s.prepared.as_ref());
+        let Some((_, p)) = prepared else {
+            return iced::widget::Space::new().into();
+        };
+        Column::with_children(p.rows.iter().map(|row| {
+            let height = row.first().map_or(1, |t| t.height);
+            Row::with_children(row.iter().map(|t| {
+                image(image::Handle::from_path(&t.path))
+                    .content_fit(ContentFit::Fill)
+                    .width(Length::FillPortion(t.width as u16))
+                    .height(Length::Fill)
+                    .into()
+            }))
+            .height(Length::FillPortion(height as u16))
+            .into()
+        }))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+}
+
+/// Background for the lock screen: the default wallpaper if it's a still
+/// image (a slideshow directory or video has no single picture), scaled to
+/// fit iced's atlas. Blocking; the locker calls it once at start.
+pub fn lock_background(cfg: &Config) -> Option<PathBuf> {
+    let src = expand_home(cfg.wallpaper.path.as_deref()?.trim());
+    if kind(&src) != Some(Kind::Image) {
+        return None;
+    }
+    tiles::fit_within(&src, 2048).inspect_err(|e| eprintln!("ariel lock: background: {e}")).ok()
+}
+
+fn slot_video_file(slot: &Slot) -> Option<&PathBuf> {
+    slot.video_file.as_ref()
+}
+
+fn close_surface(slot: &mut Slot, surfaces: &mut HashMap<Id, String>) -> Task<crate::app::Message> {
+    match slot.surface.take() {
+        Some(id) => {
+            surfaces.remove(&id);
+            window::close(id)
+        }
+        None => Task::none(),
+    }
+}
+
+/// The configured wallpaper for `output`: its own entry, else the default.
+fn source(cfg: &Config, output: &str) -> Option<PathBuf> {
+    let w = &cfg.wallpaper;
+    let raw = w.outputs.get(output).or(w.path.as_ref())?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(expand_home(raw))
+}
+
+fn expand_home(p: &str) -> PathBuf {
+    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(p),
+    }
+}
+
+/// A file to show: `src` itself, or a random usable file from the
+/// directory (not `previous`, when there's a choice).
+fn pick(src: &Path, previous: Option<&Path>) -> Option<PathBuf> {
+    if !src.is_dir() {
+        return kind(src).is_some().then(|| src.to_path_buf());
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(src)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && kind(p).is_some())
+        .collect();
+    files.sort();
+    if files.len() > 1
+        && let Some(prev) = previous
+    {
+        files.retain(|f| f != prev);
+    }
+    if files.is_empty() {
+        return None;
+    }
+    Some(files[random(files.len())].clone())
+}
+
+/// Good-enough randomness for picking a wallpaper; no crate needed.
+fn random(n: usize) -> usize {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut x = nanos ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    (x % n as u64) as usize
+}
+
+fn spawn_mpv(output: &str, file: &Path, extra: &str) -> std::io::Result<Child> {
+    let options = format!("no-audio loop-file=inf panscan=1.0 hwdec=auto-safe {extra}");
+    let mut cmd = Command::new("mpvpaper");
+    cmd.arg("--auto-pause")
+        .arg("-o")
+        .arg(options.trim())
+        .arg(output)
+        .arg(file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: prctl is async-signal-safe, which is all pre_exec requires.
+    // Kills mpvpaper if ariel dies, so it never outlives the shell.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    cmd.spawn()
+}
+
+fn surface(output: &str) -> NewLayerShellSettings {
+    NewLayerShellSettings {
+        size: Some((0, 0)),
+        layer: Layer::Background,
+        anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+        margin: Some((0, 0, 0, 0)),
+        exclusive_zone: Some(-1),
+        keyboard_interactivity: KeyboardInteractivity::None,
+        // Clicks on the desktop go to the compositor, not us.
+        events_transparent: true,
+        output_option: OutputOption::OutputName(output.to_owned()),
+        namespace: Some(NAMESPACE.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds() {
+        assert_eq!(kind(Path::new("a.JPG")), Some(Kind::Image));
+        assert_eq!(kind(Path::new("a.mp4")), Some(Kind::Video));
+        assert_eq!(kind(Path::new("a.txt")), None);
+        assert_eq!(kind(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn random_in_range() {
+        for n in 1..20 {
+            assert!(random(n) < n);
+        }
+    }
+}

@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use iced::theme::Palette;
-use iced::widget::{Text, button, text};
+use iced::widget::{Text, button, container, slider as slider_widget, text};
 use iced::{Background, Border, Color, Theme};
 
 /// iced's built-in widgets (text inputs, scrollbars, …) read this palette.
@@ -54,6 +54,65 @@ pub fn pill(cfg: &Config, kind: Pill) -> impl Fn(&Theme, button::Status) -> butt
             border: Border::default().rounded(6),
             ..button::Style::default()
         }
+    }
+}
+
+/// Quick-settings tile: accent when on, surface when off.
+pub fn tile(cfg: &Config, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style + 'static {
+    let c = cfg.colors.clone();
+    move |_, status| {
+        let (bg, fg) = if on { (c.accent, c.background) } else { (c.surface, c.foreground) };
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered { lighten(bg, 0.08) } else { bg })),
+            text_color: fg,
+            border: Border::default().rounded(12),
+            ..button::Style::default()
+        }
+    }
+}
+
+/// Borderless icon button (media controls); surface on hover.
+pub fn icon_button(cfg: &Config) -> impl Fn(&Theme, button::Status) -> button::Style + 'static {
+    let c = cfg.colors.clone();
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: hovered.then_some(Background::Color(c.surface)),
+            text_color: if matches!(status, button::Status::Disabled) { c.muted } else { c.foreground },
+            border: Border::default().rounded(8),
+            ..button::Style::default()
+        }
+    }
+}
+
+pub fn slider(cfg: &Config) -> impl Fn(&Theme, slider_widget::Status) -> slider_widget::Style + 'static {
+    let c = cfg.colors.clone();
+    move |_, status| {
+        let handle = if matches!(status, slider_widget::Status::Active) { c.foreground } else { lighten(c.foreground, 0.1) };
+        slider_widget::Style {
+            rail: slider_widget::Rail {
+                backgrounds: (Background::Color(c.accent), Background::Color(c.surface)),
+                width: 6.0,
+                border: Border::default().rounded(3),
+            },
+            handle: slider_widget::Handle {
+                shape: slider_widget::HandleShape::Circle { radius: 8.0 },
+                background: Background::Color(handle),
+                border_width: 0.0,
+                border_color: Color::TRANSPARENT,
+            },
+        }
+    }
+}
+
+/// Background of a popup panel.
+pub fn panel(cfg: &Config) -> impl Fn(&Theme) -> container::Style + 'static {
+    let c = cfg.colors.clone();
+    move |_| container::Style {
+        background: Some(Background::Color(c.background)),
+        border: Border::default().rounded(16).color(c.surface).width(1),
+        ..container::Style::default()
     }
 }
 

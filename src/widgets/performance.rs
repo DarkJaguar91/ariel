@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::format;
 use crate::services::performance::{self, CpuTimes};
 use crate::theme;
+use iced::widget::mouse_area;
 use iced::{Element, Subscription, time};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -18,6 +19,8 @@ pub struct Performance {
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
+    /// Clicked; the app opens the control center's performance tab.
+    Clicked,
 }
 
 impl Performance {
@@ -55,6 +58,7 @@ impl Performance {
                     .and_then(|(_, path)| path.as_ref())
                     .and_then(performance::read_temperature);
             }
+            Message::Clicked => {}
         }
     }
 
@@ -65,6 +69,6 @@ impl Performance {
             &cfg.performance.format,
             &[("cpu", &cpu), ("memory", &memory), ("temp", &temp)],
         );
-        Some(theme::label(text, cfg).into())
+        Some(mouse_area(theme::label(text, cfg)).on_press(Message::Clicked).into())
     }
 }

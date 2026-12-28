@@ -1,11 +1,18 @@
 //! Backends that feed widgets: compositor IPC, D-Bus services, system state.
 //! Services own no UI; they expose data types, event streams and actions.
 
+pub mod apps;
 pub mod battery;
 pub mod brightness;
 pub mod bluetooth;
+pub mod bluetooth_agent;
 mod dbus;
+pub mod idle;
+pub mod logind;
+pub mod mpris;
 pub mod network;
 pub mod performance;
+pub mod power_profile;
 pub mod sound;
+pub mod wifi;
 pub mod umbriel;

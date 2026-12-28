@@ -3,7 +3,7 @@ use crate::format;
 use crate::services::bluetooth::{self, Bluetooth};
 use crate::theme;
 use iced::widget::mouse_area;
-use iced::{Element, Subscription, Task};
+use iced::{Element, Subscription};
 
 /// Nerd Font Material Design bluetooth glyphs.
 const ON: &str = "\u{f00af}";
@@ -17,8 +17,8 @@ pub struct BluetoothWidget {
 #[derive(Debug, Clone)]
 pub enum Message {
     Updated(Option<Bluetooth>),
-    TogglePower,
-    Toggled(Result<(), String>),
+    /// Clicked; the app opens the control center's Bluetooth page.
+    Clicked,
 }
 
 impl BluetoothWidget {
@@ -26,37 +26,31 @@ impl BluetoothWidget {
         Self { state: None }
     }
 
+    pub fn state(&self) -> Option<&Bluetooth> {
+        self.state.as_ref()
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::run(bluetooth::events).map(Message::Updated)
     }
 
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    pub fn update(&mut self, message: Message) {
         match message {
             Message::Updated(state) => self.state = state,
-            Message::TogglePower => {
-                if let Some(bt) = &self.state {
-                    return Task::perform(
-                        bluetooth::set_powered(bt.adapter.clone(), !bt.powered),
-                        Message::Toggled,
-                    );
-                }
-            }
-            Message::Toggled(Err(e)) => eprintln!("ariel: bluetooth power toggle failed: {e}"),
-            Message::Toggled(Ok(())) => {}
+            Message::Clicked => {}
         }
-        Task::none()
     }
 
-    /// Hidden without an adapter. Click toggles the adapter's power.
+    /// Hidden without an adapter. Click opens the Bluetooth page.
     pub fn view(&self, cfg: &Config) -> Option<Element<'_, Message>> {
         let bt = self.state.as_ref()?;
-        let icon = match (bt.powered, bt.connected.is_empty()) {
+        let connected = bt.connected();
+        let icon = match (bt.powered, connected.is_empty()) {
             (false, _) => OFF,
             (true, true) => ON,
             (true, false) => CONNECTED,
         };
-        let devices = bt
-            .connected
+        let devices = connected
             .iter()
             .map(|d| match d.battery {
                 Some(b) => format!("{} {b}%", d.name),
@@ -64,7 +58,7 @@ impl BluetoothWidget {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let count = if bt.connected.is_empty() { String::new() } else { bt.connected.len().to_string() };
+        let count = if connected.is_empty() { String::new() } else { connected.len().to_string() };
         let text = format::fill(
             &cfg.bluetooth.format,
             &[("icon", icon), ("devices", &devices), ("count", &count)],
@@ -73,6 +67,6 @@ impl BluetoothWidget {
         if !bt.powered {
             label = label.color(cfg.colors.muted);
         }
-        Some(mouse_area(label).on_press(Message::TogglePower).into())
+        Some(mouse_area(label).on_press(Message::Clicked).into())
     }
 }

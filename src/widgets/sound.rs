@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::format;
-use crate::services::sound::{self, Sink};
+use crate::services::sound::{self, Audio, Device, Target};
 use crate::theme;
 use iced::mouse::ScrollDelta;
 use iced::widget::mouse_area;
@@ -14,25 +14,32 @@ const MUTED: &str = "\u{f0581}";
 const PIXELS_PER_STEP: f32 = 30.0;
 
 pub struct SoundWidget {
-    sink: Option<Sink>,
+    audio: Option<Audio>,
     /// Unspent touchpad scroll, in pixels.
     scrolled: f32,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Updated(Option<Sink>),
+    Updated(Option<Audio>),
     ToggleMute,
     Scroll(ScrollDelta),
+    /// Clicked; the app opens the control center's sound tab.
+    OpenTab,
 }
 
 impl SoundWidget {
     pub fn new() -> Self {
-        Self { sink: None, scrolled: 0.0 }
+        Self { audio: None, scrolled: 0.0 }
     }
 
-    pub fn sink(&self) -> Option<&Sink> {
-        self.sink.as_ref()
+    pub fn audio(&self) -> Option<&Audio> {
+        self.audio.as_ref()
+    }
+
+    /// The default output.
+    pub fn output(&self) -> Option<&Device> {
+        self.audio.as_ref()?.output()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -41,8 +48,9 @@ impl SoundWidget {
 
     pub fn update(&mut self, message: Message, cfg: &Config) {
         match message {
-            Message::Updated(sink) => self.sink = sink,
-            Message::ToggleMute => sound::toggle_mute(),
+            Message::Updated(audio) => self.audio = audio,
+            Message::ToggleMute => sound::toggle_mute(Target::DefaultOutput),
+            Message::OpenTab => {}
             Message::Scroll(delta) => {
                 let steps = match delta {
                     ScrollDelta::Lines { y, .. } => y.signum() as i32,
@@ -60,9 +68,10 @@ impl SoundWidget {
         }
     }
 
-    /// Click toggles mute; scroll changes the volume.
+    /// Click opens the sound tab, middle-click toggles mute, scroll changes
+    /// the volume.
     pub fn view(&self, cfg: &Config) -> Option<Element<'_, Message>> {
-        let sink = self.sink.as_ref()?;
+        let sink = self.output()?;
         let icon = if sink.muted {
             MUTED
         } else {
@@ -79,7 +88,8 @@ impl SoundWidget {
         }
         Some(
             mouse_area(label)
-                .on_press(Message::ToggleMute)
+                .on_press(Message::OpenTab)
+                .on_middle_press(Message::ToggleMute)
                 .on_scroll(Message::Scroll)
                 .into(),
         )

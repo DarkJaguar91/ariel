@@ -27,22 +27,45 @@ src/
 │   ├── mod.rs         Config structs, defaults, load(), path()
 │   ├── watch.rs       inotify watcher on the config DIRECTORY -> reload events
 │   └── color.rs       "#rrggbb[aa]" parser (+ tests)
+├── backdrop.rs        invisible full-screen click catcher under popups
+├── launcher/          app launcher (mod.rs) + launch history/frecency (history.rs)
+├── wallpaper/         per-output wallpaper: stills drawn by ariel (tiles.rs pre-scales + tiles ≤2048 px), videos via mpvpaper
+├── lock/              `ariel lock`: separate ext-session-lock process (iced_sessionlock) + PAM (auth.rs)
+├── idle/              dim → lock → screen off → suspend; lock before sleep / on lock-session
 ├── ipc/               `ariel msg <cmd>` client + socket server ($XDG_RUNTIME_DIR/ariel-$WAYLAND_DISPLAY.sock)
+├── control_center/    tabbed panel (on_demand overlay), one file per tab
+│   ├── mod.rs         Tab enum (name/icon/height), state, open/select/close, rail
+│   ├── ui.rs          shared bits: tile, slider_row, stat, meter, card, truncate
+│   ├── overview.rs    toggles, volume/brightness, current player
+│   ├── connections/   one tab, two pages (`Tab::Connections(Page)`), switch at the top
+│   │   ├── wifi.rs    on/off, network list, connect (password prompt), disconnect, forget
+│   │   └── bluetooth.rs power, scan (auto-stops after 30 s or on leaving), connect/pair, disconnect, forget, battery
+│   ├── sound_tab.rs   output/input pickers + volumes, per-app volume (`sound` clashes with the service)
+│   ├── performance.rs CPU history + per core, memory/swap, temps, load (1s ticks while visible)
+│   └── battery.rs     stats, charge limit (asusd or UPower), power profile
 ├── osd/               volume/brightness overlay surface, opened on demand, closed by a timer
 ├── format.rs          {placeholder} filling for widget format strings
 ├── services/          backends, no UI: data types, event streams, actions
 │   ├── umbriel.rs     umbriel IPC client
 │   ├── dbus.rs        shared system-bus helper: snapshot, re-snapshot on signals
-│   ├── battery.rs     UPower DisplayDevice
+│   ├── apps.rs        .desktop scanning (first id wins), Exec cleanup, icons, launch via umbriel `spawn`
+│   ├── idle.rs        ext-idle-notify-v1 on its own wayland connection (thread)
+│   ├── logind.rs      PrepareForSleep + delay inhibitor, session Lock signal, Suspend
+│   ├── battery.rs     UPower DisplayDevice; battery Details; charge limit via asusd/UPower
+│   ├── mpris.rs       media players (session bus), follows the playing one
+│   ├── power_profile.rs power-profiles-daemon
 │   ├── network.rs     NetworkManager primary connection (+ wifi AP)
-│   ├── bluetooth.rs   BlueZ adapter power + connected devices
+│   ├── bluetooth.rs   BlueZ: adapter, paired + nearby devices, scan/pair/connect/forget on one shared connection
+│   ├── bluetooth_agent.rs  org.bluez.Agent1 pairing agent: auto-accepts "just works" for devices we pair, prompts the Bluetooth page otherwise
 │   ├── brightness.rs  /sys/class/backlight read, logind SetBrightness write
-│   ├── sound.rs       PulseAudio default sink (libpulse, own thread)
+│   ├── wifi.rs        NetworkManager wifi: APs (deduped by SSID), saved profiles, connect/disconnect/forget/scan; runs only while the tab is open
+│   ├── sound.rs       PulseAudio: outputs, inputs, app streams as one `Audio` snapshot (libpulse, own thread)
 │   └── performance.rs /proc/stat, /proc/meminfo, hwmon temps
 └── widgets/           one file per bar widget
     ├── mod.rs         Kind enum (widget names used in config)
     ├── clock.rs, workspaces.rs
-    └── battery.rs, sound.rs, network.rs, bluetooth.rs, performance.rs
+    ├── battery.rs, sound.rs, network.rs, bluetooth.rs, performance.rs
+    └── control_center.rs  bar button; the panel is in src/control_center/
 ```
 
 ### Conventions (required)
@@ -58,6 +81,10 @@ src/
 
 ### Surfaces
 - Every surface is transparent (`App::style`); each view paints its own background. That's how the OSD gets rounded corners.
+- Closing the control center on outside clicks: a transparent full-screen **backdrop** (overlay layer, `exclusive_zone -1`, created just before the panel so it stacks below it) closes it on any press, including on the bar. Its memory cost measured ~0.3 MB RSS. The panel is also `on_demand`, and any `Unfocused` (from any of our ids) or Esc closes it. iced_layershell attributes focus events to its "current surface", which a pointer press changes, so the id isn't reliable: bar widgets open on press, and the release then made the bar "current". **No other ariel surface may take keyboard focus** (bar, OSD, backdrop are `KeyboardInteractivity::None`).
+- xdg popups with a grab were considered for click-away, but a keybind-opened popup has no fresh input serial (the compositor dismisses it at once) and popups can't resize per tab.
+- Control center tabs: add a variant to `Tab` (name, title, icon, height), a file with state + `Message` + `update` + `view`, a `Message::<Tab>` wrapper, and an arm in `enter()` if it loads data on show. Each tab has its own height; switching sends `SizeChange`. Every status widget with a tab opens it on click (network, sound, performance, battery); keep that true for new tabs.
+- Popups that need state from bar widgets get it through getters (`sound.sink()`, `network.status()`, `bluetooth.state()`), not copies. Network/bluetooth backends run when the bar uses `control-center`, even if their widgets aren't in the bar.
 - The OSD surface only exists while visible: `Osd::show` opens it on the focused workspace's output and starts a timer; a `generation` counter stops stale timers from closing a refreshed OSD.
 - `iced_layershell::daemon` starts with no windows. `App::sync_bars` opens a bar per enabled output (`NewLayerShell` with `OutputOption::OutputName`) from umbriel's `outputs` snapshot/event, and closes bars whose output disappears.
 - Geometry changes on reload are sent as `AnchorSizeChange` + `ExclusiveZoneChange` per bar id. These message variants come from `#[to_layer_message(multi)]`.
@@ -74,13 +101,25 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Protocols umbriel supports that ariel will need: wlr-layer-shell, ext-session-lock-v1, wlr-screencopy, ext-image-copy-capture, wlr/ext data-control (clipboard), ext-workspace, foreign-toplevel, umbriel-screen-capture-v1. It also has an audio-spectrum input (64 bands) that Noctalia feeds.
 
 ## Commands (`ariel msg`)
-- `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`. The names match `noctalia msg …`, so swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
-- Any sink volume/mute change shows the OSD, from keys, the bar or another app. Brightness only shows when changed through ariel, because sysfs brightness writes don't notify.
+- Also `launcher`, `lock`, `wallpaper-next`. `ariel lock` (no `msg`) runs the locker directly.
+- `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `control-center [overview|wifi|bluetooth|sound|performance|battery]`, `media-toggle`, `media-next`, `media-previous`. The volume/brightness names match `noctalia msg …`; Noctalia's media ones are `media toggle` etc. (with a space). Swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
+- Any sink volume/mute change shows the OSD (unless the control center is open), from keys, the bar or another app. Brightness only shows when changed through ariel, because sysfs brightness writes don't notify.
 - The sound service always runs now (not only with the sound widget), since keys and the OSD need it.
 - Add a command: a variant + name in `ipc::COMMANDS`, then a match arm in `App::command`.
 
 ## Gotchas
+- iced's image atlas (2048 px layers) silently draws nothing for some larger images. Wallpapers are pre-scaled to the output's exact pixel size and cut into ≤2048 px PNG tiles in `~/.cache/ariel/wallpaper/`, drawn by path so iced drops the CPU copy after upload. Scaling is serialized and followed by `malloc_trim`, otherwise RSS stays ~500 MB after decoding a 4K image.
+- Lock screen can't be screenshotted (umbriel blanks capture while locked). Test the locker in a nested umbriel (`umbriel -c <empty.toml>`, new `wayland-N`); it runs headless here.
+- Don't `pkill -f <word>` in a shell whose own command line contains that word.
+- PAM bindings (pam-sys) use bindgen: the flake adds `rustPlatform.bindgenHook` and `linux-pam`.
+- Without a registered agent, bluetoothd refuses LE Secure Connections pairing even for "just works" mice ("No agent available for request type 2"). The agent lives on the shared bluetooth connection, is registered when the Bluetooth page opens and before every Pair, and refuses requests when no page is open to ask. The system bus won't let another client introspect it; check for a red error on the page instead.
+- BlueZ stops a discovery when the D-Bus connection that started it closes, so `services::bluetooth` keeps one connection in a `OnceCell` for all actions.
+- Driving the UI in tests: `wlrctl pointer move -5000 -5000; wlrctl pointer move X Y; wlrctl pointer click left` (logical coordinates; `nix build nixpkgs#wlrctl`). `umbriel outputs --json` gives the scale.
+- Wi-Fi: a new profile is made with `AddAndActivateConnection` (NM fills the SSID from the AP; we pass `key-mgmt` + `psk`). If it doesn't reach "activated", the profile is deleted so a wrong password isn't saved. WPA2/WPA3 transition networks use `wpa-psk`; WPA3-only uses `sae`.
+- The charge limit goes through asusd (`xyz.ljones.Platform.ChargeControlEndThreshold` on `/xyz/ljones`), which allows it without root. Without asusd it falls back to UPower's on/off `EnableChargeThreshold`; sysfs `charge_control_end_threshold` is root-only.
 - `libpulseaudio` is linked, not dlopen'd: it's in the flake's `linkedLibs`, not `runtimeLibs`.
+- `sound.rs` keeps two copies: `current` (with optimistic volume changes, so held keys build on each other) and `published` (what the UI last got). Diff new snapshots against `published`; diffing against `current` swallowed every key/slider change, because the optimistic copy already matched the server's report.
+- `sound.rs` refreshes are coalesced: a change during a re-read sets `again` and one more runs after. Parts carry a generation number so a stale refresh's callbacks are dropped. `Target::DefaultOutput` is resolved by the worker, so keys and the bar act on whatever is default at that moment.
 - `sound.rs`: libpulse callbacks run on libpulse's own thread. They only send a `Cmd` to the worker thread, which does all context calls under `mainloop.lock()`. Keep it that way; don't share state with the callbacks.
 - zbus 6 deprecates the `zvariant::Owned*` re-exports; use `zbus::OwnedObjectPath` / `zbus::OwnedVariant`.
 - The release build runs ~50 threads (wgpu + tokio's multi-thread runtime); worth trimming eventually.
@@ -99,19 +138,34 @@ Done:
 
 4. ✅ OSD for volume and brightness, driven by `ariel msg` (`src/osd/`, `src/ipc/`)
 
+5. ✅ Control center: wifi/bluetooth/sound/power-profile tiles, volume + brightness sliders, MPRIS controls
+5a. ✅ Tabbed control center: overview, performance, battery (stats, charge limit 75–100% via asusd, power profile)
+5b. ✅ Wi-Fi tab: on/off, scan, list, connect to saved/open/new (password) networks, disconnect, forget
+5b2. ✅ Bluetooth page in a combined Connections tab (Wi-Fi | Bluetooth); bar bluetooth icon opens it
+5c. ✅ Sound tab: output + input pickers with volume/mute, per-app volume/mute. Click the bar's sound widget to open it (middle-click mutes)
+5d. Media tab (all players, progress, artwork)
+
+6. ✅ Launcher, wallpapers (still + video), lock screen + idle (dim, lock, screen off, suspend, lock before sleep)
+
 Next:
-5. Control-center panel: sliders, toggles, and an MPRIS music widget
+- Thread/memory sweep (tokio runtime size, etc.) before switching over from Noctalia
 6. Notifications: own `org.freedesktop.Notifications` server (`src/notifications/`)
-7. Launcher: `.desktop` parsing + fuzzy search (`freedesktop-desktop-entry`, `nucleo`)
 8. Clipboard history picker (data-control)
-9. Lock screen: `iced_sessionlock` + PAM (`src/lock/`)
-10. Wallpaper switching, including video (GStreamer or mpvpaper)
 11. Screenshots and recording (screencopy/portal, or wrap grim/slurp + wf-recorder/gpu-screen-recorder)
 12. Package into the NixOS flake (`~/.config/NixOS`) as an input + a systemd user service on `umbriel-session.target`, then retire Noctalia
 
 Ideas: follow umbriel's `theme` event for colours. Popups via iced_layershell `NewPopUp`.
 
 ## Unverified so far
+- Lock screen: locking, fail-secure on locker crash, and PAM rejecting a wrong password are verified (nested umbriel + an ignored test). The lock screen's look and a *correct* password unlocking haven't been seen: screenshots are blocked while locked. Suspend and lock-before-sleep haven't run for real (inhibitor is taken).
+- Wallpaper: still (tiled) checked on a virtual output; video starts mpvpaper and dies with ariel. Slideshow rotation and per-output overrides haven't been watched.
+- Launcher: launching itself goes through umbriel `spawn` (verified with `true`); not clicked in the UI.
+- Wi-Fi tab: list, scan and the connected network's buttons are checked. Connecting, the password prompt, disconnect and forget haven't been clicked (testing them from a session that runs over this wifi would cut it off). Hidden networks and enterprise (802.1X) logins aren't supported yet.
+- Bluetooth: power, scan start/stop (and stop on close), the nearby list and the page layout are checked. Pairing/connecting/disconnecting/forgetting a real device haven't been. The pairing agent registers (checked: no error on the page) but hasn't paired a real device yet; the first attempt without it failed with bluetoothd's "No agent available for request type 2".
+- Click-away: verified with virtual clicks (`wlrctl pointer`) on the desktop, empty bar, and the opening icon itself, after opening from a bar widget.
+- Sound tab: device lists, defaults and app streams match `pactl`. Switching devices and dragging the app/mic sliders haven't been clicked.
+- Charge limit slider and "Charge to 100% once" haven't been clicked (they write asusd's persistent setting).
+- Control center: opening/closing via `ariel msg`, the layout, and close-on-unfocus (window-focus action) are checked. Clicking tiles, dragging sliders, media buttons and Esc haven't been tested by hand.
 - umbriel keybinds still call `noctalia msg`; ariel's OSD has only been driven by running `ariel msg` by hand. Both shells show an OSD while both run.
 - OSD on a non-focused or second output, and `position = "top"/"center"`, not seen yet.
 - Sound click-to-mute / scroll-volume and bluetooth click-to-toggle haven't been tested by hand (external volume/mute changes do show up live).

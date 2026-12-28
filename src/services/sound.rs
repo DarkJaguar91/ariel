@@ -1,13 +1,18 @@
-//! Default output (sink) volume via the PulseAudio protocol, which
+//! Audio devices and app streams via the PulseAudio protocol, which
 //! PipeWire serves through pipewire-pulse.
 //!
 //! libpulse runs its own event-loop thread. Everything we do with the
 //! context happens on a worker thread while holding the mainloop lock, and
 //! libpulse's callbacks only send a [`Cmd`] back to that worker. So no state
 //! is shared between the two threads.
+//!
+//! Like the D-Bus services, every change triggers a full re-read (server
+//! info, outputs, inputs, app streams), published as one [`Audio`]
+//! snapshot. Overlapping refreshes are coalesced: a change during a re-read
+//! queues exactly one more.
 
 use iced::futures::channel::mpsc::{self as async_mpsc, Sender, UnboundedSender};
-use iced::futures::{SinkExt, Stream, StreamExt};
+use iced::futures::{SinkExt, StreamExt};
 use iced::stream;
 use libpulse_binding as pulse;
 use pulse::callbacks::ListResult;
@@ -15,26 +20,89 @@ use pulse::context::subscribe::{Facility, InterestMaskSet};
 use pulse::context::{Context, FlagSet, State};
 use pulse::mainloop::threaded::Mainloop;
 use pulse::volume::{ChannelVolumes, Volume};
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Duration;
 
+/// An output (sink) or input (source).
 #[derive(Debug, Clone, PartialEq)]
-pub struct Sink {
+pub struct Device {
+    pub name: String,
+    pub description: String,
     /// Average across channels, in percent (100 = 0 dB).
     pub volume: u32,
     pub muted: bool,
-    pub description: String,
+}
+
+/// One app's playback stream (a sink input).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppStream {
+    pub index: u32,
+    pub app: String,
+    /// What it's playing, e.g. a tab or track title; may be empty.
+    pub title: String,
+    pub volume: u32,
+    pub muted: bool,
+}
+
+/// Everything at once. Replaces the previous snapshot entirely.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Audio {
+    pub outputs: Vec<Device>,
+    /// Real inputs only; monitor sources are left out.
+    pub inputs: Vec<Device>,
+    pub default_output: Option<String>,
+    pub default_input: Option<String>,
+    pub apps: Vec<AppStream>,
+}
+
+impl Audio {
+    pub fn output(&self) -> Option<&Device> {
+        let name = self.default_output.as_deref()?;
+        self.outputs.iter().find(|d| d.name == name)
+    }
+
+    pub fn input(&self) -> Option<&Device> {
+        let name = self.default_input.as_deref()?;
+        self.inputs.iter().find(|d| d.name == name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Output,
+    Input,
+}
+
+/// What a volume or mute change applies to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// Whichever output is the default when the command runs.
+    DefaultOutput,
+    Device(Kind, String),
+    App(u32),
+}
+
+/// Pieces of a refresh, sent back by libpulse callbacks.
+enum Part {
+    Server { output: Option<String>, input: Option<String> },
+    Output(Device, ChannelVolumes),
+    Input(Device, ChannelVolumes),
+    App(AppStream, ChannelVolumes),
+    /// One of the three lists finished.
+    ListDone,
 }
 
 /// Commands to the worker, from the UI and from libpulse callbacks.
 enum Cmd {
     StateChanged,
     Refresh,
-    DefaultSink(Option<String>),
-    SinkInfo { name: String, volume: ChannelVolumes, sink: Sink },
+    Part(u64, Part),
     AdjustVolume { delta: i32, max: u32 },
-    ToggleMute,
+    SetVolume(Target, u32),
+    ToggleMute(Target),
+    SetDefault(Kind, String),
 }
 
 /// The running worker's command channel; `None` while disconnected.
@@ -46,18 +114,28 @@ fn control(cmd: Cmd) {
     }
 }
 
-/// Change the default sink's volume by `delta` percent, capped at `max`.
+/// Change the default output's volume by `delta` percent, capped at `max`.
 pub fn adjust_volume(delta: i32, max: u32) {
     control(Cmd::AdjustVolume { delta, max });
 }
 
-pub fn toggle_mute() {
-    control(Cmd::ToggleMute);
+pub fn set_volume(target: Target, percent: u32) {
+    control(Cmd::SetVolume(target, percent));
 }
 
-/// `None` means no sound server, or no default sink.
-pub fn events() -> impl Stream<Item = Option<Sink>> {
-    stream::channel(4, |mut out: Sender<Option<Sink>>| async move {
+pub fn toggle_mute(target: Target) {
+    control(Cmd::ToggleMute(target));
+}
+
+/// Make `name` the default output or input. PipeWire moves streams that
+/// follow the default along with it.
+pub fn set_default(kind: Kind, name: String) {
+    control(Cmd::SetDefault(kind, name));
+}
+
+/// `None` means no sound server.
+pub fn events() -> impl iced::futures::Stream<Item = Option<Audio>> {
+    stream::channel(4, |mut out: Sender<Option<Audio>>| async move {
         let (tx, mut rx) = async_mpsc::unbounded();
         std::thread::Builder::new()
             .name("ariel-pulse".into())
@@ -71,7 +149,7 @@ pub fn events() -> impl Stream<Item = Option<Sink>> {
     })
 }
 
-fn worker(events: UnboundedSender<Option<Sink>>) {
+fn worker(events: UnboundedSender<Option<Audio>>) {
     loop {
         let (tx, rx) = mpsc::channel();
         *CONTROL.lock().unwrap() = Some(tx.clone());
@@ -88,7 +166,7 @@ fn worker(events: UnboundedSender<Option<Sink>>) {
 
 /// Connect to the server and serve commands until the connection fails
 /// (`Err`) or the UI goes away (`Ok`).
-fn session(tx: &mpsc::Sender<Cmd>, rx: &mpsc::Receiver<Cmd>, events: &UnboundedSender<Option<Sink>>) -> Result<(), String> {
+fn session(tx: &mpsc::Sender<Cmd>, rx: &mpsc::Receiver<Cmd>, events: &UnboundedSender<Option<Audio>>) -> Result<(), String> {
     let mut mainloop = Mainloop::new().ok_or("can't create mainloop")?;
     let mut ctx = Context::new(&mainloop, "ariel").ok_or("can't create context")?;
     let notify = tx.clone();
@@ -98,7 +176,21 @@ fn session(tx: &mpsc::Sender<Cmd>, rx: &mpsc::Receiver<Cmd>, events: &UnboundedS
     ctx.connect(None, FlagSet::NOFAIL, None).map_err(|e| format!("{e}"))?;
     mainloop.start().map_err(|e| format!("{e}"))?;
 
-    let result = serve(&mut mainloop, &mut ctx, tx, rx, events);
+    let mut worker = Worker::default();
+    let mut result = Ok(());
+    for cmd in rx.iter() {
+        mainloop.lock();
+        let step = worker.handle(cmd, &mut ctx, tx, events);
+        mainloop.unlock();
+        match step {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        }
+    }
 
     mainloop.lock();
     ctx.set_state_callback(None);
@@ -109,90 +201,281 @@ fn session(tx: &mpsc::Sender<Cmd>, rx: &mpsc::Receiver<Cmd>, events: &UnboundedS
     result
 }
 
-fn serve(
-    mainloop: &mut Mainloop,
-    ctx: &mut Context,
-    tx: &mpsc::Sender<Cmd>,
-    rx: &mpsc::Receiver<Cmd>,
-    events: &UnboundedSender<Option<Sink>>,
-) -> Result<(), String> {
-    // Name and volume of the default sink, needed to change it.
-    let mut current: Option<(String, ChannelVolumes, bool)> = None;
+/// A refresh being assembled from callback parts.
+#[derive(Default)]
+struct Pending {
+    audio: Audio,
+    volumes: Volumes,
+    /// Server info plus three lists.
+    parts_left: u8,
+}
 
-    for cmd in rx.iter() {
-        mainloop.lock();
-        let result = (|| -> Result<bool, String> {
-            match cmd {
-                Cmd::StateChanged => match ctx.get_state() {
-                    State::Ready => {
-                        let notify = tx.clone();
-                        ctx.set_subscribe_callback(Some(Box::new(move |facility, _, _| {
-                            if matches!(facility, Some(Facility::Sink | Facility::Server)) {
-                                let _ = notify.send(Cmd::Refresh);
-                            }
-                        })));
-                        ctx.subscribe(InterestMaskSet::SINK | InterestMaskSet::SERVER, |_| {});
-                        let _ = tx.send(Cmd::Refresh);
-                    }
-                    State::Failed | State::Terminated => {
-                        return Err(format!("disconnected: {}", ctx.errno()));
-                    }
-                    _ => {}
-                },
-                Cmd::Refresh => {
+/// Channel volumes, needed to change a volume without losing balance.
+#[derive(Default)]
+struct Volumes {
+    outputs: HashMap<String, ChannelVolumes>,
+    inputs: HashMap<String, ChannelVolumes>,
+    apps: HashMap<u32, ChannelVolumes>,
+}
+
+#[derive(Default)]
+struct Worker {
+    /// Latest state, including volume changes we've asked for but the
+    /// server hasn't reported back yet (so held keys build on each other).
+    current: Audio,
+    /// What the UI was last sent. Compared against instead of `current`:
+    /// after an optimistic update `current` already matches the server's
+    /// report, and the UI would never hear about the change.
+    published: Audio,
+    volumes: Volumes,
+    /// Bumped per refresh; parts from older refreshes are dropped.
+    generation: u64,
+    pending: Option<Pending>,
+    /// A change arrived during a refresh; run another when it finishes.
+    again: bool,
+}
+
+impl Worker {
+    /// Handle one command with the mainloop locked. `Ok(false)` means the UI
+    /// is gone.
+    fn handle(
+        &mut self,
+        cmd: Cmd,
+        ctx: &mut Context,
+        tx: &mpsc::Sender<Cmd>,
+        events: &UnboundedSender<Option<Audio>>,
+    ) -> Result<bool, String> {
+        match cmd {
+            Cmd::StateChanged => match ctx.get_state() {
+                State::Ready => {
                     let notify = tx.clone();
-                    ctx.introspect().get_server_info(move |info| {
-                        let name = info.default_sink_name.as_ref().map(|n| n.to_string());
-                        let _ = notify.send(Cmd::DefaultSink(name));
-                    });
-                }
-                Cmd::DefaultSink(None) => {
-                    current = None;
-                    return Ok(events.unbounded_send(None).is_ok());
-                }
-                Cmd::DefaultSink(Some(name)) => {
-                    let notify = tx.clone();
-                    ctx.introspect().get_sink_info_by_name(&name, move |item| {
-                        if let ListResult::Item(info) = item {
-                            let _ = notify.send(Cmd::SinkInfo {
-                                name: info.name.as_deref().unwrap_or_default().to_owned(),
-                                volume: info.volume,
-                                sink: Sink {
-                                    volume: percent(info.volume.avg()),
-                                    muted: info.mute,
-                                    description: info.description.as_deref().unwrap_or_default().to_owned(),
-                                },
-                            });
+                    ctx.set_subscribe_callback(Some(Box::new(move |facility, _, _| {
+                        if matches!(
+                            facility,
+                            Some(Facility::Sink | Facility::Source | Facility::SinkInput | Facility::Server)
+                        ) {
+                            let _ = notify.send(Cmd::Refresh);
                         }
-                    });
+                    })));
+                    let mask = InterestMaskSet::SINK
+                        | InterestMaskSet::SOURCE
+                        | InterestMaskSet::SINK_INPUT
+                        | InterestMaskSet::SERVER;
+                    ctx.subscribe(mask, |_| {});
+                    self.refresh(ctx, tx);
                 }
-                Cmd::SinkInfo { name, volume, sink } => {
-                    current = Some((name, volume, sink.muted));
-                    return Ok(events.unbounded_send(Some(sink)).is_ok());
-                }
-                Cmd::AdjustVolume { delta, max } => {
-                    if let Some((name, volume, _)) = &mut current {
-                        let target = (percent(volume.avg()) as i32 + delta).clamp(0, max as i32);
-                        if volume.scale(from_percent(target as u32)).is_some() {
-                            ctx.introspect().set_sink_volume_by_name(name, volume, None);
-                        }
-                    }
-                }
-                Cmd::ToggleMute => {
-                    if let Some((name, _, muted)) = &mut current {
-                        *muted = !*muted;
-                        ctx.introspect().set_sink_mute_by_name(name, *muted, None);
-                    }
+                State::Failed | State::Terminated => return Err(format!("disconnected: {}", ctx.errno())),
+                _ => {}
+            },
+            Cmd::Refresh if self.pending.is_some() => self.again = true,
+            Cmd::Refresh => self.refresh(ctx, tx),
+            Cmd::Part(generation, part) => return Ok(self.part(generation, part, ctx, tx, events)),
+            Cmd::AdjustVolume { delta, max } => {
+                if let Some(out) = self.current.output() {
+                    let target = (out.volume as i32 + delta).clamp(0, max as i32) as u32;
+                    self.set_volume(ctx, Target::DefaultOutput, target);
                 }
             }
-            Ok(true)
-        })();
-        mainloop.unlock();
-        if !result? {
-            return Ok(());
+            Cmd::SetVolume(target, percent) => self.set_volume(ctx, target, percent),
+            Cmd::ToggleMute(target) => match self.resolve(target) {
+                Target::Device(Kind::Output, name) => {
+                    if let Some(d) = self.current.outputs.iter().find(|d| d.name == name) {
+                        ctx.introspect().set_sink_mute_by_name(&name, !d.muted, None);
+                    }
+                }
+                Target::Device(Kind::Input, name) => {
+                    if let Some(d) = self.current.inputs.iter().find(|d| d.name == name) {
+                        ctx.introspect().set_source_mute_by_name(&name, !d.muted, None);
+                    }
+                }
+                Target::App(index) => {
+                    if let Some(a) = self.current.apps.iter().find(|a| a.index == index) {
+                        ctx.introspect().set_sink_input_mute(index, !a.muted, None);
+                    }
+                }
+                Target::DefaultOutput => {}
+            },
+            Cmd::SetDefault(Kind::Output, name) => {
+                ctx.set_default_sink(&name, |_| {});
+            }
+            Cmd::SetDefault(Kind::Input, name) => {
+                ctx.set_default_source(&name, |_| {});
+            }
+        }
+        Ok(true)
+    }
+
+    /// Add one callback part to the pending refresh; publish it when
+    /// complete. `false` means the UI is gone.
+    fn part(
+        &mut self,
+        generation: u64,
+        part: Part,
+        ctx: &mut Context,
+        tx: &mpsc::Sender<Cmd>,
+        events: &UnboundedSender<Option<Audio>>,
+    ) -> bool {
+        if generation != self.generation {
+            return true;
+        }
+        let Some(p) = &mut self.pending else { return true };
+        match part {
+            Part::Server { output, input } => {
+                p.audio.default_output = output;
+                p.audio.default_input = input;
+                p.parts_left -= 1;
+            }
+            Part::Output(d, v) => {
+                p.volumes.outputs.insert(d.name.clone(), v);
+                p.audio.outputs.push(d);
+            }
+            Part::Input(d, v) => {
+                p.volumes.inputs.insert(d.name.clone(), v);
+                p.audio.inputs.push(d);
+            }
+            Part::App(a, v) => {
+                p.volumes.apps.insert(a.index, v);
+                p.audio.apps.push(a);
+            }
+            Part::ListDone => p.parts_left -= 1,
+        }
+        if p.parts_left > 0 {
+            return true;
+        }
+        let p = self.pending.take().expect("checked above");
+        self.volumes = p.volumes;
+        self.current = p.audio;
+        if self.current != self.published {
+            self.published = self.current.clone();
+            if events.unbounded_send(Some(self.published.clone())).is_err() {
+                return false;
+            }
+        }
+        if std::mem::take(&mut self.again) {
+            self.refresh(ctx, tx);
+        }
+        true
+    }
+
+    fn resolve(&self, target: Target) -> Target {
+        match target {
+            Target::DefaultOutput => match &self.current.default_output {
+                Some(name) => Target::Device(Kind::Output, name.clone()),
+                None => Target::DefaultOutput,
+            },
+            t => t,
         }
     }
-    Ok(())
+
+    fn set_volume(&mut self, ctx: &mut Context, target: Target, percent: u32) {
+        let v = from_percent(percent);
+        // Our copies are updated too, so quick successive changes (scroll,
+        // drag, held volume key) build on each other before the server
+        // reports back.
+        match self.resolve(target) {
+            Target::Device(Kind::Output, name) => {
+                if let Some(cv) = self.volumes.outputs.get_mut(&name)
+                    && cv.scale(v).is_some()
+                {
+                    ctx.introspect().set_sink_volume_by_name(&name, cv, None);
+                }
+                if let Some(d) = self.current.outputs.iter_mut().find(|d| d.name == name) {
+                    d.volume = percent;
+                }
+            }
+            Target::Device(Kind::Input, name) => {
+                if let Some(cv) = self.volumes.inputs.get_mut(&name)
+                    && cv.scale(v).is_some()
+                {
+                    ctx.introspect().set_source_volume_by_name(&name, cv, None);
+                }
+            }
+            Target::App(index) => {
+                if let Some(cv) = self.volumes.apps.get_mut(&index)
+                    && cv.scale(v).is_some()
+                {
+                    ctx.introspect().set_sink_input_volume(index, cv, None);
+                }
+            }
+            Target::DefaultOutput => {}
+        }
+    }
+
+    fn refresh(&mut self, ctx: &mut Context, tx: &mpsc::Sender<Cmd>) {
+        self.generation += 1;
+        let generation = self.generation;
+        self.pending = Some(Pending {
+            parts_left: 4,
+            ..Pending::default()
+        });
+        let sender = |tx: &mpsc::Sender<Cmd>| {
+            let tx = tx.clone();
+            move |part| {
+                let _ = tx.send(Cmd::Part(generation, part));
+            }
+        };
+        let introspect = ctx.introspect();
+
+        let s = sender(tx);
+        introspect.get_server_info(move |info| {
+            s(Part::Server {
+                output: info.default_sink_name.as_ref().map(|n| n.to_string()),
+                input: info.default_source_name.as_ref().map(|n| n.to_string()),
+            });
+        });
+
+        let s = sender(tx);
+        introspect.get_sink_info_list(move |item| match item {
+            ListResult::Item(i) => s(Part::Output(
+                device(i.name.as_deref(), i.description.as_deref(), &i.volume, i.mute),
+                i.volume,
+            )),
+            ListResult::End | ListResult::Error => s(Part::ListDone),
+        });
+
+        let s = sender(tx);
+        introspect.get_source_info_list(move |item| match item {
+            ListResult::Item(i) if i.monitor_of_sink.is_none() => s(Part::Input(
+                device(i.name.as_deref(), i.description.as_deref(), &i.volume, i.mute),
+                i.volume,
+            )),
+            ListResult::Item(_) => {}
+            ListResult::End | ListResult::Error => s(Part::ListDone),
+        });
+
+        let s = sender(tx);
+        introspect.get_sink_input_info_list(move |item| match item {
+            ListResult::Item(i) if i.has_volume && i.volume_writable => {
+                let prop = |k: &str| i.proplist.get_str(k).unwrap_or_default();
+                let app = [prop("application.name"), prop("application.process.binary")]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Unknown app".into());
+                let title = prop("media.name");
+                s(Part::App(
+                    AppStream {
+                        index: i.index,
+                        title: if title == app { String::new() } else { title },
+                        app,
+                        volume: percent(i.volume.avg()),
+                        muted: i.mute,
+                    },
+                    i.volume,
+                ));
+            }
+            ListResult::Item(_) => {}
+            ListResult::End | ListResult::Error => s(Part::ListDone),
+        });
+    }
+}
+
+fn device(name: Option<&str>, description: Option<&str>, volume: &ChannelVolumes, muted: bool) -> Device {
+    Device {
+        name: name.unwrap_or_default().to_owned(),
+        description: description.unwrap_or_default().to_owned(),
+        volume: percent(volume.avg()),
+        muted,
+    }
 }
 
 fn percent(v: Volume) -> u32 {
@@ -213,5 +496,24 @@ mod tests {
             assert_eq!(percent(from_percent(p)), p);
         }
         assert_eq!(percent(Volume::NORMAL), 100);
+    }
+
+    #[test]
+    fn finds_defaults() {
+        let dev = |name: &str| Device {
+            name: name.into(),
+            description: name.into(),
+            volume: 50,
+            muted: false,
+        };
+        let audio = Audio {
+            outputs: vec![dev("a"), dev("b")],
+            inputs: vec![dev("mic")],
+            default_output: Some("b".into()),
+            default_input: Some("gone".into()),
+            apps: vec![],
+        };
+        assert_eq!(audio.output().map(|d| d.name.as_str()), Some("b"));
+        assert!(audio.input().is_none());
     }
 }

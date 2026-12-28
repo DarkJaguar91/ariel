@@ -1,7 +1,8 @@
 use crate::config::Config;
 use crate::format;
-use crate::services::network::{self, Network};
+use crate::services::network::{self, Network, Status};
 use crate::theme;
+use iced::widget::mouse_area;
 use iced::{Element, Subscription};
 
 /// Nerd Font Material Design wifi glyphs, weakest to strongest.
@@ -12,17 +13,23 @@ const OTHER: &str = "\u{f0318}";
 const CONNECTING: &str = "\u{f0928}";
 
 pub struct NetworkWidget {
-    network: Option<Network>,
+    network: Option<Status>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Updated(Option<Network>),
+    Updated(Option<Status>),
+    /// Clicked; the app opens the control center's Wi-Fi tab.
+    Clicked,
 }
 
 impl NetworkWidget {
     pub fn new() -> Self {
         Self { network: None }
+    }
+
+    pub fn status(&self) -> Option<&Status> {
+        self.network.as_ref()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -32,13 +39,16 @@ impl NetworkWidget {
     pub fn update(&mut self, message: Message) {
         match message {
             Message::Updated(n) => self.network = n,
+            Message::Clicked => {}
         }
     }
 
     /// Hidden when NetworkManager isn't running.
     pub fn view(&self, cfg: &Config) -> Option<Element<'_, Message>> {
-        let net = self.network.as_ref()?;
+        let status = self.network.as_ref()?;
+        let net = &status.connection;
         let (icon, name, strength) = match net {
+            Network::Disconnected if status.wifi_enabled => (WIFI[0], "", 0),
             Network::Disconnected => (WIFI_OFF, "", 0),
             Network::Connecting => (CONNECTING, "…", 0),
             Network::Wifi { ssid, strength } => {
@@ -56,6 +66,6 @@ impl NetworkWidget {
         if matches!(net, Network::Disconnected | Network::Connecting) {
             label = label.color(cfg.colors.muted);
         }
-        Some(label.into())
+        Some(mouse_area(label).on_press(Message::Clicked).into())
     }
 }

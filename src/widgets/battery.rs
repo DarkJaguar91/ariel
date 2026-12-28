@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::format;
 use crate::services::battery::{self, Battery, State};
 use crate::theme;
+use iced::widget::mouse_area;
 use iced::{Element, Subscription};
 
 /// Nerd Font Material Design battery glyphs, 10% to 100%.
@@ -19,6 +20,8 @@ pub struct BatteryWidget {
 #[derive(Debug, Clone)]
 pub enum Message {
     Updated(Option<Battery>),
+    /// Clicked; the app opens the control center's battery tab.
+    Clicked,
 }
 
 impl BatteryWidget {
@@ -33,6 +36,7 @@ impl BatteryWidget {
     pub fn update(&mut self, message: Message) {
         match message {
             Message::Updated(b) => self.battery = b,
+            Message::Clicked => {}
         }
     }
 
@@ -55,7 +59,7 @@ impl BatteryWidget {
         if low {
             label = label.color(cfg.colors.urgent);
         }
-        Some(label.into())
+        Some(mouse_area(label).on_press(Message::Clicked).into())
     }
 }
 

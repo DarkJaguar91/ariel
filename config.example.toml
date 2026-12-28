@@ -10,12 +10,13 @@ height = 32
 padding = 8             # space between the bar's edges and its widgets
 spacing = 12            # space between widgets in a section
 # Widgets: "workspaces", "clock", "battery", "sound", "network", "bluetooth",
-# "performance". Status widgets hide themselves when there's nothing to show
+# "performance", "control-center" (button that opens the panel), "launcher"
+# (button that opens the app launcher). Status widgets hide themselves when there's nothing to show
 # (no battery, service not running), and their backends only run while
 # they're in the bar.
 left = ["workspaces"]
 center = ["clock"]
-right = []              # e.g. ["performance", "network", "bluetooth", "sound", "battery"]
+right = []              # e.g. ["control-center", "performance", "network", "bluetooth", "sound", "battery"]
 
 [colors]                # "#rrggbb" or "#rrggbbaa"
 background = "#1a1b26eb"
@@ -42,15 +43,16 @@ format = "%a %b %-d  %H:%M"   # chrono strftime: https://docs.rs/chrono/latest/c
 format = "{icon} {percent}%"    # also {time}: "1h 05m" until empty/full
 warning = 20            # at or below this percent (discharging): urgent colour
 
-[sound]                 # PulseAudio / pipewire-pulse. Click: mute. Scroll: volume.
+[sound]                 # PulseAudio / pipewire-pulse. Click: the control center's
+                        # sound tab. Middle-click: mute. Scroll: volume.
 format = "{icon} {volume}%"     # also {device}: the output's description
 step = 5                # percent per scroll step
 max = 100               # scrolling won't go above this percent
 
-[network]               # NetworkManager
+[network]               # NetworkManager. Click: the control center's Wi-Fi page.
 format = "{icon} {name}"        # name: SSID or connection name; also {strength}
 
-[bluetooth]             # BlueZ. Click: toggle the adapter's power.
+[bluetooth]             # BlueZ. Click: the control center's Bluetooth page.
 format = "{icon} {devices}"     # connected devices (with battery %); also {count}
 
 [performance]           # /proc and hwmon
@@ -70,3 +72,37 @@ margin = 80             # distance from that screen edge
 width = 320
 height = 56
 timeout = 1500          # milliseconds before it hides
+
+[control_center]        # `ariel msg control-center [overview|wifi|bluetooth|sound|performance|battery]`, the
+                        # bar button, or click the battery/performance widgets.
+                        # Closes on Esc, on clicking a window, or on toggling again.
+position = "right"      # "left", "center" or "right"; opens on the bar's edge
+width = 380             # content width; the tab rail adds 60
+
+[launcher]              # `ariel msg launcher` or the bar button. Type to search,
+                        # arrows/Tab to move, Enter to launch, Esc to close.
+terminal = "kitty"      # runs Terminal=true apps as `<terminal> -e <command>`
+width = 640
+height = 520
+
+[wallpaper]             # images are drawn by ariel; videos run in mpvpaper
+# path = "~/Pictures/Wallpapers/wall.png"   # image, video, or a directory (slideshow)
+interval = 0            # seconds between slideshow changes; 0 = pick once
+fit = "cover"           # "cover", "contain" or "fill" (images)
+video_options = ""      # extra mpv options for video wallpapers
+# [wallpaper.outputs]   # per-output overrides
+# "DP-3" = "~/Pictures/Wallpapers/other.jpg"
+# `ariel msg wallpaper-next` picks the next slideshow file now.
+
+[idle]                  # seconds of inactivity; 0 turns a step off.
+                        # Video players and other idle inhibitors hold these back.
+dim = 540
+lock = 600
+screen_off = 660
+suspend = 900           # locks first
+lock_before_sleep = true  # lid, suspend menu, `systemctl suspend`
+dim_opacity = 0.6
+
+[lock]                  # `ariel msg lock`, or run `ariel lock` directly
+# pam_service = "login" # default: "ariel" if /etc/pam.d/ariel exists, else "login"
+# clock_format = "%H:%M"

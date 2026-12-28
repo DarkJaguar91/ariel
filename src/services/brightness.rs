@@ -48,28 +48,61 @@ fn step(raw: u32, max: u32, delta: i32) -> u32 {
     new.clamp(1.min(max), max)
 }
 
-/// Change brightness by `delta` percent; returns the new percentage.
-pub async fn adjust(delta: i32, device: Option<String>) -> Result<u8, String> {
-    let path = find(device.as_deref())?;
+struct Device {
+    name: String,
+    raw: u32,
+    max: u32,
+}
+
+fn device(device: Option<&str>) -> Result<Device, String> {
+    let path = find(device)?;
     let name = path.file_name().and_then(|n| n.to_str()).ok_or("bad device name")?.to_owned();
     let max = read(&path, "max_brightness")?;
     if max == 0 {
         return Err(format!("{name}: max_brightness is 0"));
     }
-    let new = step(read(&path, "brightness")?, max, delta);
+    Ok(Device { raw: read(&path, "brightness")?, name, max })
+}
 
+fn percent(raw: u32, max: u32) -> u8 {
+    (f64::from(raw) * 100.0 / f64::from(max)).round() as u8
+}
+
+/// Current brightness in percent.
+pub fn get(device_name: Option<&str>) -> Result<u8, String> {
+    let d = device(device_name)?;
+    Ok(percent(d.raw, d.max))
+}
+
+async fn write(name: &str, raw: u32) -> Result<(), String> {
     let conn = Connection::system().await.map_err(|e| e.to_string())?;
     conn.call_method(
         Some("org.freedesktop.login1"),
         "/org/freedesktop/login1/session/auto",
         Some("org.freedesktop.login1.Session"),
         "SetBrightness",
-        &("backlight", name.as_str(), new),
+        &("backlight", name, raw),
     )
     .await
-    .map_err(|e| format!("logind SetBrightness: {e}"))?;
+    .map(|_| ())
+    .map_err(|e| format!("logind SetBrightness: {e}"))
+}
 
-    Ok((f64::from(new) * 100.0 / f64::from(max)).round() as u8)
+/// Change brightness by `delta` percent; returns the new percentage.
+pub async fn adjust(delta: i32, device_name: Option<String>) -> Result<u8, String> {
+    let d = device(device_name.as_deref())?;
+    let new = step(d.raw, d.max, delta);
+    write(&d.name, new).await?;
+    Ok(percent(new, d.max))
+}
+
+/// Set brightness to `target` percent (at least 1%); returns the new percentage.
+pub async fn set(target: u8, device_name: Option<String>) -> Result<u8, String> {
+    let d = device(device_name.as_deref())?;
+    let target = f64::from(target.clamp(1, 100));
+    let new = ((target * f64::from(d.max) / 100.0).round() as u32).max(1);
+    write(&d.name, new).await?;
+    Ok(percent(new, d.max))
 }
 
 #[cfg(test)]

@@ -10,14 +10,24 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
+use crate::control_center::Tab;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    /// `control-center [tab]`: toggle, or open on / switch to a tab.
+    OpenControlCenter(Tab),
     VolumeUp,
     VolumeDown,
     VolumeMute,
     BrightnessUp,
     BrightnessDown,
+    ControlCenter,
+    MediaToggle,
+    MediaNext,
+    MediaPrevious,
+    Launcher,
+    WallpaperNext,
+    Lock,
 }
 
 const COMMANDS: &[(&str, Command)] = &[
@@ -26,17 +36,30 @@ const COMMANDS: &[(&str, Command)] = &[
     ("volume-mute", Command::VolumeMute),
     ("brightness-up", Command::BrightnessUp),
     ("brightness-down", Command::BrightnessDown),
+    ("control-center", Command::ControlCenter),
+    ("media-toggle", Command::MediaToggle),
+    ("media-next", Command::MediaNext),
+    ("media-previous", Command::MediaPrevious),
+    ("launcher", Command::Launcher),
+    ("wallpaper-next", Command::WallpaperNext),
+    ("lock", Command::Lock),
 ];
 
 impl FromStr for Command {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, String> {
+        let s = s.trim();
+        if let Some(tab) = s.strip_prefix("control-center ") {
+            return Tab::from_name(tab.trim())
+                .map(Command::OpenControlCenter)
+                .ok_or_else(|| format!("unknown control center tab {:?}", tab.trim()));
+        }
         COMMANDS
             .iter()
-            .find(|(name, _)| *name == s.trim())
+            .find(|(name, _)| *name == s)
             .map(|(_, cmd)| *cmd)
-            .ok_or_else(|| format!("unknown command {:?}", s.trim()))
+            .ok_or_else(|| format!("unknown command {s:?}"))
     }
 }
 
@@ -49,14 +72,15 @@ pub fn socket_path() -> PathBuf {
 
 /// `ariel msg <command>`: send one command to the running shell.
 pub fn client(args: &[String]) -> ExitCode {
-    let Some(cmd) = args.first() else {
+    if args.is_empty() {
         eprintln!("usage: ariel msg <command>\ncommands:");
         for (name, _) in COMMANDS {
             eprintln!("  {name}");
         }
+        eprintln!("  control-center <overview|wifi|bluetooth|sound|performance|battery>");
         return ExitCode::FAILURE;
     };
-    match send(cmd) {
+    match send(&args.join(" ")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("ariel msg: {e}");
@@ -86,5 +110,7 @@ mod tests {
         assert_eq!("volume-up\n".parse(), Ok(Command::VolumeUp));
         assert_eq!("brightness-down".parse(), Ok(Command::BrightnessDown));
         assert!("volume".parse::<Command>().is_err());
+        assert_eq!("control-center battery".parse(), Ok(Command::OpenControlCenter(Tab::Battery)));
+        assert!("control-center nope".parse::<Command>().is_err());
     }
 }

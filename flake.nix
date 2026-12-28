@@ -19,7 +19,10 @@
         ];
 
       # Linked normally (found via pkg-config), so Nix sets their rpath itself.
-      linkedLibs = pkgs: [ pkgs.libpulseaudio ];
+      linkedLibs = pkgs: [
+        pkgs.libpulseaudio
+        pkgs.linux-pam
+      ];
     in
     {
       packages = forAll (pkgs: {
@@ -28,7 +31,11 @@
           version = "0.1.0";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
-          nativeBuildInputs = [ pkgs.pkg-config ];
+          # bindgenHook: pam-sys generates its bindings with libclang.
+          nativeBuildInputs = [
+            pkgs.pkg-config
+            pkgs.rustPlatform.bindgenHook
+          ];
           buildInputs = runtimeLibs pkgs ++ linkedLibs pkgs;
           postFixup = ''
             patchelf --add-rpath ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)} $out/bin/ariel
@@ -46,6 +53,7 @@
             clippy
             rustfmt
             pkg-config
+            rustPlatform.bindgenHook
           ];
           buildInputs = runtimeLibs pkgs ++ linkedLibs pkgs;
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
