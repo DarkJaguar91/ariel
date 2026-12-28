@@ -279,8 +279,10 @@ impl Worker {
             Cmd::Part(generation, part) => return Ok(self.part(generation, part, ctx, tx, events)),
             Cmd::AdjustVolume { delta, max } => {
                 if let Some(out) = self.current.output() {
-                    let target = (out.volume as i32 + delta).clamp(0, max as i32) as u32;
-                    self.set_volume(ctx, Target::DefaultOutput, target);
+                    let target = stepped(out.volume, delta, max);
+                    if target != out.volume {
+                        self.set_volume(ctx, Target::DefaultOutput, target);
+                    }
                 }
             }
             Cmd::SetVolume(target, percent) => self.set_volume(ctx, target, percent),
@@ -493,9 +495,27 @@ fn from_percent(p: u32) -> Volume {
     Volume(((p as f64 / 100.0) * Volume::NORMAL.0 as f64).round() as u32)
 }
 
+/// `volume` moved by `delta`. Going up stops at `max`, but a volume already
+/// above it (another app set 150%) is left alone rather than pulled down.
+fn stepped(volume: u32, delta: i32, max: u32) -> u32 {
+    let moved = volume.saturating_add_signed(delta);
+    if delta > 0 { moved.min(max).max(volume) } else { moved }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_respect_max() {
+        assert_eq!(stepped(50, 5, 100), 55);
+        assert_eq!(stepped(98, 5, 100), 100);
+        assert_eq!(stepped(100, 5, 100), 100);
+        // Above the cap: up does nothing, down still works.
+        assert_eq!(stepped(150, 5, 100), 150);
+        assert_eq!(stepped(150, -5, 100), 145);
+        assert_eq!(stepped(3, -5, 100), 0);
+    }
 
     #[test]
     fn percent_round_trips() {

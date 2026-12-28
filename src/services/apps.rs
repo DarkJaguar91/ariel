@@ -21,6 +21,8 @@ pub struct App {
     pub search: String,
     /// Shell command with field codes removed.
     pub command: String,
+    /// Working directory (`Path=`), if the entry sets one.
+    pub dir: Option<String>,
     pub terminal: bool,
     pub icon: Option<PathBuf>,
 }
@@ -70,15 +72,14 @@ fn scan() -> Vec<App> {
         let binary = exec.split_whitespace().next().unwrap_or_default();
         let binary = binary.rsplit('/').next().unwrap_or(binary);
 
-        let mut command = sanitize_exec(exec);
-        if let Some(dir) = entry.path().filter(|p| !p.is_empty()) {
-            command = format!("cd {} && {command}", shell_quote(dir));
-        }
+        let command = sanitize_exec(exec);
+        let dir = entry.path().filter(|p| !p.is_empty()).map(str::to_owned);
         apps.push(App {
             id: entry.id().to_owned(),
             description: if generic.is_empty() { comment } else { generic.clone() },
             search: format!("{generic} {keywords} {binary}"),
             command,
+            dir,
             terminal: entry.terminal(),
             icon: entry.icon().and_then(|i| find_icon(i, theme.as_deref())),
             name,
@@ -143,19 +144,50 @@ fn shell_quote(s: &str) -> String {
 /// Launch through umbriel, so the app gets its own systemd scope and an
 /// activation token (focus on open). Terminal apps run in `terminal`.
 pub async fn launch(app: App, terminal: String) -> Result<(), String> {
-    let command = if app.terminal {
-        format!("{terminal} -e {}", app.command)
-    } else {
-        app.command
-    };
+    let command = shell_command(&app, &terminal);
     super::umbriel::request(json!({"cmd": "action", "action": "spawn", "command": command}))
         .await
         .map(|_| ())
 }
 
+/// The `sh -c` line that starts `app`. The `cd` comes first, so a terminal
+/// app's terminal starts in the directory too (and `&&` isn't swallowed
+/// by `terminal -e`).
+fn shell_command(app: &App, terminal: &str) -> String {
+    let run = if app.terminal {
+        format!("{terminal} -e {}", app.command)
+    } else {
+        app.command.clone()
+    };
+    match &app.dir {
+        Some(dir) => format!("cd {} && {run}", shell_quote(dir)),
+        None => run,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands() {
+        let app = |terminal: bool, dir: Option<&str>| App {
+            id: "x".into(),
+            name: "X".into(),
+            description: String::new(),
+            search: String::new(),
+            command: "htop -d 5".into(),
+            dir: dir.map(str::to_owned),
+            terminal,
+            icon: None,
+        };
+        assert_eq!(shell_command(&app(false, None), "kitty"), "htop -d 5");
+        assert_eq!(shell_command(&app(true, None), "kitty"), "kitty -e htop -d 5");
+        assert_eq!(
+            shell_command(&app(true, Some("/a b")), "kitty"),
+            "cd '/a b' && kitty -e htop -d 5"
+        );
+    }
 
     #[test]
     fn strips_field_codes() {

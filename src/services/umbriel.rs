@@ -95,7 +95,8 @@ pub async fn request(req: Value) -> Result<Value, String> {
         .ok_or("umbriel closed the connection")?;
     let mut reply: Value = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
     if let Some(err) = reply.get("err") {
-        return Err(err.to_string());
+        // The message itself, not its JSON form with quotes around it.
+        return Err(err.as_str().map_or_else(|| err.to_string(), str::to_owned));
     }
     Ok(reply.get_mut("ok").map(Value::take).unwrap_or(Value::Null))
 }
@@ -138,13 +139,9 @@ fn decode(event: &str, data: Value) -> Option<Event> {
 }
 
 async fn listen(out: &mut Sender<Event>) -> Result<(), String> {
-    // Snapshots first, so bars appear without waiting for a change.
-    for name in EVENTS {
-        if let Some(ev) = request(json!({"cmd": name})).await.ok().and_then(|d| decode(name, d)) {
-            out.send(ev).await.map_err(|e| e.to_string())?;
-        }
-    }
-
+    // A subscription starts with the current state of each family, so
+    // there's no separate query (which raced with the subscribe: a change
+    // in between was lost).
     let stream = UnixStream::connect(socket_path()).await.map_err(|e| e.to_string())?;
     let (r, mut w) = stream.into_split();
     let mut sub = json!({"cmd": "subscribe", "events": EVENTS}).to_string();

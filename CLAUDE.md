@@ -100,7 +100,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Socket: `$UMBRIEL_SOCKET`, else `$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`. Protocol is one JSON object per line. Replies are `{"ok":…}` or `{"err":"…"}`.
 - Queries: `{"cmd":"workspaces"|"windows"|"outputs"|"layers"|"focused-window"|…}`.
 - Actions: `{"cmd":"action","action":"workspace-switch","workspace":2,"output":"DP-1"}`.
-- Events: `{"cmd":"subscribe","events":["workspaces","outputs",…]}`, then `{"event":…,"data":…}` lines. Payloads are **full snapshots**: replace local state, don't merge. Other events include `windows`, `layers`, `submap`, `screencast` and `theme` (umbriel's colours, which could drive ariel's theme).
+- Events: `{"cmd":"subscribe","events":["workspaces","outputs",…]}`, then `{"event":…,"data":…}` lines. Payloads are **full snapshots**: replace local state, don't merge. A subscription starts with the current state of each family, so don't query first (that raced: a change between query and subscribe was lost). Other events include `windows`, `layers`, `submap`, `screencast` and `theme` (umbriel's colours, which could drive ariel's theme).
 - Virtual outputs for testing hotplug: `umbriel output-create NAME 1920x1080` / `umbriel output-destroy NAME`.
 - Protocols umbriel supports that ariel will need: wlr-layer-shell, ext-session-lock-v1, wlr-screencopy, ext-image-copy-capture, wlr/ext data-control (clipboard), ext-workspace, foreign-toplevel, umbriel-screen-capture-v1. It also has an audio-spectrum input (64 bands) that Noctalia feeds.
 
@@ -110,6 +110,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Any sink volume/mute change shows the OSD (unless the control center is open), from keys, the bar or another app. Brightness only shows when changed through ariel, because sysfs brightness writes don't notify.
 - The sound service always runs now (not only with the sound widget), since keys and the OSD need it.
 - Add a command: a variant + name in `ipc::COMMANDS`, then a match arm in `App::command`.
+- The reply `ok` means queued, not done. Each client gets its own task with a 2 s read deadline, so a stuck client can't block keybinds. `screenshot-ready <dir>` only accepts a directory directly inside the screenshot cache (its directory is deleted afterwards).
 
 ## Gotchas
 - iced's image atlas (2048 px layers) silently draws nothing for some larger images. Wallpapers are pre-scaled to the output's exact pixel size and cut into ≤2048 px PNG tiles in `~/.cache/ariel/wallpaper/`, drawn by path so iced drops the CPU copy after upload. Scaling is serialized and followed by `malloc_trim`, otherwise RSS stays ~500 MB after decoding a 4K image.

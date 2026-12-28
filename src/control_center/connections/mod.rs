@@ -43,11 +43,15 @@ impl Connections {
     }
 
     /// `page` stopped being visible (another page or tab, or the panel
-    /// closed). Stops a Bluetooth scan we started.
+    /// closed). Stops a Bluetooth scan we started, and forgets a
+    /// half-typed Wi-Fi password.
     pub fn hide(&mut self, page: Page) -> Task<Message> {
         match page {
             Page::Bluetooth => self.bluetooth.stop().map(Message::Bluetooth),
-            Page::Wifi => Task::none(),
+            Page::Wifi => {
+                self.wifi.stop();
+                Task::none()
+            }
         }
     }
 

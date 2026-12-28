@@ -52,7 +52,9 @@ enum Message {
 
 impl Lock {
     fn new(cfg: Config, background: Option<PathBuf>) -> (Self, Task<Message>) {
-        let user = std::env::var("USER").unwrap_or_default();
+        let user = auth::current_user()
+            .or_else(|| std::env::var("USER").ok())
+            .unwrap_or_default();
         let service = auth::service(cfg.lock.pam_service.as_deref());
         (
             Self {

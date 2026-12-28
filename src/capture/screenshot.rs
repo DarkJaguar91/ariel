@@ -22,7 +22,7 @@ use iced::window::{self, Id};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Shadow, Subscription, Task, Vector};
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 pub const NAMESPACE: &str = "ariel-screenshot";
@@ -103,6 +103,15 @@ impl Screenshot {
 
     /// The child has the capture in `dir`: show it.
     pub fn ready(&mut self, dir: PathBuf, output: Option<&str>) -> Task<app::Message> {
+        // The path comes over the command socket, and the shot's directory
+        // is deleted afterwards: never take one that isn't ours.
+        if !is_shot_dir(&dir) {
+            return failed(&format!(
+                "screenshot: {} isn't in {}",
+                dir.display(),
+                shots_dir().display()
+            ));
+        }
         let size = match image::image_dimensions(dir.join(PNG)) {
             Ok(size) => size,
             Err(e) => return failed(&format!("screenshot: {}: {e}", dir.display())),
@@ -308,9 +317,16 @@ fn shots_dir() -> PathBuf {
     cache_dir().join("screenshots")
 }
 
+/// A directory directly inside [`shots_dir`]. `Path::starts_with` alone
+/// isn't enough: it compares components without resolving them, so
+/// `screenshots/../..` would pass.
+fn is_shot_dir(dir: &Path) -> bool {
+    dir.parent() == Some(shots_dir().as_path()) && matches!(dir.components().next_back(), Some(Component::Normal(_)))
+}
+
 fn remove(dir: &Path) {
     // Only ever our own directories.
-    if dir.starts_with(shots_dir()) {
+    if is_shot_dir(dir) {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -363,5 +379,21 @@ fn surface(output: Option<&str>) -> NewLayerShellSettings {
             None => OutputOption::LastOutput,
         },
         namespace: Some(NAMESPACE.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_our_shot_dirs() {
+        let base = shots_dir();
+        assert!(is_shot_dir(&base.join("20260101-120000.000")));
+        assert!(!is_shot_dir(&base));
+        assert!(!is_shot_dir(&base.join("..")));
+        assert!(!is_shot_dir(&base.join("../../..")));
+        assert!(!is_shot_dir(&base.join("a/b")));
+        assert!(!is_shot_dir(Path::new("/home")));
     }
 }

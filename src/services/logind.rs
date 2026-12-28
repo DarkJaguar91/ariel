@@ -151,9 +151,14 @@ async fn wait_locked(conn: &Connection, session: &str) {
     }
 }
 
-/// Suspend now. The caller locks first.
+/// Suspend, once the session is locked (or [`LOCK_WAIT`] passed). The
+/// caller starts the locker first. Without this wait, and with
+/// `lock_before_sleep` off (no inhibitor to hold sleep back), the machine
+/// could sleep before the lock screen is up and wake showing the desktop.
 pub async fn suspend() -> Result<(), String> {
     let conn = Connection::system().await.map_err(|e| e.to_string())?;
+    let session = session_path(&conn).await.map_err(|e| e.to_string())?;
+    wait_locked(&conn, session.as_str()).await;
     conn.call_method(Some(DEST), MANAGER_PATH, Some(MANAGER), "Suspend", &(false,))
         .await
         .map(|_| ())

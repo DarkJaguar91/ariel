@@ -25,6 +25,8 @@ pub enum Security {
     /// WPA enterprise (802.1X): needs a username and certificates, which
     /// this panel doesn't handle.
     Enterprise,
+    /// Old WEP: a key (5/13 characters, or 10/26 hex digits) or a passphrase.
+    Wep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,9 +78,11 @@ async fn wifi_device(conn: &Connection) -> Option<String> {
     let reply = call(conn, ROOT, DEST, "GetDevices", &()).await.ok()?;
     let devices: Vec<OwnedObjectPath> = reply.body().deserialize().ok()?;
     for d in devices {
-        let props = dbus::get_all(conn, DEST, d.as_str(), "org.freedesktop.NetworkManager.Device")
-            .await
-            .ok()?;
+        // A device can vanish mid-loop (USB adapter unplugged); skip it
+        // rather than give up on the others.
+        let Ok(props) = dbus::get_all(conn, DEST, d.as_str(), "org.freedesktop.NetworkManager.Device").await else {
+            continue;
+        };
         // NM_DEVICE_TYPE_WIFI
         if props.get::<u32>("DeviceType") == Some(2) {
             return Some(d.as_str().to_owned());
@@ -144,8 +148,8 @@ fn security(flags: u32, wpa: u32, rsn: u32) -> Security {
     } else if mgmt & ENTERPRISE != 0 {
         Security::Enterprise
     } else if flags & 0x1 != 0 {
-        // Privacy bit without WPA: WEP. Treated as a password network.
-        Security::Psk
+        // Privacy bit without WPA: WEP.
+        Security::Wep
     } else {
         Security::Open
     }
@@ -283,6 +287,14 @@ pub async fn connect(device: String, network: Network, password: Option<String>)
             sec.insert("psk", Variant::from(psk));
             settings.insert("802-11-wireless-security", sec);
         }
+        Security::Wep => {
+            let key = password.unwrap_or_default();
+            let mut sec = HashMap::new();
+            sec.insert("key-mgmt", Variant::from("none"));
+            sec.insert("wep-key-type", Variant::from(wep_key_type(&key)));
+            sec.insert("wep-key0", Variant::from(key));
+            settings.insert("802-11-wireless-security", sec);
+        }
         Security::Enterprise => return Err("enterprise (802.1X) networks aren't supported here yet".into()),
     }
     let reply = call(
@@ -303,6 +315,17 @@ pub async fn connect(device: String, network: Network, password: Option<String>)
         let _ = forget(profile.as_str().to_owned()).await;
     }
     result
+}
+
+/// NM's `wep-key-type`: 1 for a key as such (5 or 13 characters, or 10 or
+/// 26 hex digits), 2 for a passphrase it hashes into one.
+fn wep_key_type(key: &str) -> u32 {
+    let hex = key.chars().all(|c| c.is_ascii_hexdigit());
+    match key.len() {
+        5 | 13 => 1,
+        10 | 26 if hex => 1,
+        _ => 2,
+    }
 }
 
 /// Poll an active connection until it's up (Ok) or gives up (Err).
@@ -326,7 +349,7 @@ async fn wait_active(conn: &Connection, active: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Security, security};
+    use super::{Security, security, wep_key_type};
 
     #[test]
     fn security_from_flags() {
@@ -336,6 +359,13 @@ mod tests {
         assert_eq!(security(1, 0, 0x588), Security::Psk);
         assert_eq!(security(1, 0, 0x488), Security::Sae);
         assert_eq!(security(1, 0, 0x288), Security::Enterprise);
-        assert_eq!(security(1, 0, 0), Security::Psk);
+        assert_eq!(security(1, 0, 0), Security::Wep);
+    }
+
+    #[test]
+    fn wep_keys() {
+        assert_eq!(wep_key_type("abcde"), 1);
+        assert_eq!(wep_key_type("0123456789"), 1);
+        assert_eq!(wep_key_type("a long passphrase"), 2);
     }
 }

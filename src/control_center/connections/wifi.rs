@@ -31,6 +31,10 @@ pub struct WifiTab {
     /// NM's `last_scan` when we asked for a scan, and when we asked: it's
     /// done once `last_scan` moves (scans take 10–20 s with 6 GHz bands).
     scan_from: Option<(i64, Instant)>,
+    /// The scan that goes with opening the page has been asked for. Its
+    /// own flag: `scan_from` is cleared when NM refuses a scan, and using
+    /// it for this asked again after every snapshot.
+    scanned_on_open: bool,
     /// Secured network waiting for a password.
     asking: Option<String>,
     password: String,
@@ -59,7 +63,15 @@ pub enum Message {
 impl WifiTab {
     pub(super) fn start(&mut self) {
         self.scan_from = None;
+        self.scanned_on_open = false;
         self.error = None;
+    }
+
+    /// The page was hidden or the panel closed: drop a half-typed password
+    /// rather than keep it around (and on screen next time).
+    pub(super) fn stop(&mut self) {
+        self.asking = None;
+        self.password.clear();
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -71,8 +83,10 @@ impl WifiTab {
             Message::Updated(w) => {
                 self.wifi = *w;
                 self.loaded = true;
-                // First snapshot since opening: kick off a scan so the list is fresh.
-                if self.scan_from.is_none() && self.wifi.as_ref().is_some_and(|w| w.enabled) {
+                // First snapshot since opening (or since wifi came on):
+                // kick off one scan so the list is fresh.
+                if !self.scanned_on_open && self.wifi.as_ref().is_some_and(|w| w.enabled) {
+                    self.scanned_on_open = true;
                     return self.scan();
                 }
             }
@@ -92,7 +106,8 @@ impl WifiTab {
                 if net.active {
                     return Task::none();
                 }
-                let needs_password = net.saved.is_none() && matches!(net.security, Security::Psk | Security::Sae);
+                let needs_password =
+                    net.saved.is_none() && matches!(net.security, Security::Psk | Security::Sae | Security::Wep);
                 if net.security == Security::Enterprise && net.saved.is_none() {
                     self.error = Some(format!("{ssid} uses enterprise login, which isn't supported here yet"));
                 } else if needs_password {
@@ -108,16 +123,18 @@ impl WifiTab {
                 let Some(ssid) = self.asking.clone() else {
                     return Task::none();
                 };
-                // WPA needs at least 8 characters; save a round trip.
-                if self.password.chars().count() < 8 {
-                    self.error = Some("Passwords are at least 8 characters".into());
+                let Some(net) = self.network(&ssid).cloned() else {
+                    return Task::none();
+                };
+                // WPA needs at least 8 characters; save a round trip. WEP
+                // keys are shorter (5 or 13 characters).
+                if let Err(e) = check_password(net.security, &self.password) {
+                    self.error = Some(e.into());
                     return Task::none();
                 }
-                if let Some(net) = self.network(&ssid).cloned() {
-                    let password = std::mem::take(&mut self.password);
-                    self.asking = None;
-                    return self.connect(net, Some(password));
-                }
+                let password = std::mem::take(&mut self.password);
+                self.asking = None;
+                return self.connect(net, Some(password));
             }
             Message::Cancel => {
                 self.asking = None;
@@ -294,6 +311,16 @@ fn small_button<'a>(
         .style(theme::tile(cfg, false))
         .on_press(press)
         .into()
+}
+
+/// Whether `password` could be right for `security`, before asking NM.
+fn check_password(security: Security, password: &str) -> Result<(), &'static str> {
+    let len = password.chars().count();
+    match security {
+        Security::Psk | Security::Sae if len < 8 => Err("Passwords are at least 8 characters"),
+        Security::Wep if len == 0 => Err("Enter the network's key"),
+        _ => Ok(()),
+    }
 }
 
 fn wrap(m: Message) -> crate::control_center::Message {

@@ -177,10 +177,12 @@ async fn snapshot(conn: Connection) -> Option<Bluetooth> {
     let adapter = paths.iter().find(|p| objects[*p].contains_key(ADAPTER))?.clone();
     let props = dbus::Props::from(objects.get_mut(&adapter)?.remove(ADAPTER)?);
 
+    // Devices of this adapter only. With the slash, so hci1 doesn't also
+    // claim hci10's devices.
+    let prefix = format!("{}/", adapter.as_str());
     let mut devices: Vec<Device> = paths
         .iter()
-        // Devices of this adapter only.
-        .filter(|p| p.as_str().starts_with(adapter.as_str()))
+        .filter(|p| p.as_str().starts_with(&prefix))
         .filter_map(|p| {
             let mut ifaces = objects.remove(p)?;
             let d = dbus::Props::from(ifaces.remove(DEVICE)?);

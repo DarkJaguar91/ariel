@@ -44,6 +44,7 @@ pub enum Message {
     Scan(String),
     StopScan,
     ScanTimeout(u64),
+    ScanStarted(Result<(), String>),
     Connect {
         device: String,
         paired: bool,
@@ -96,7 +97,7 @@ impl BluetoothPage {
                 self.scan_generation += 1;
                 let generation = self.scan_generation;
                 return Task::batch([
-                    Task::perform(bluetooth::start_scan(adapter), |r| Message::Done(None, r)),
+                    Task::perform(bluetooth::start_scan(adapter), Message::ScanStarted),
                     Task::perform(tokio::time::sleep(SCAN_LENGTH), move |_| {
                         Message::ScanTimeout(generation)
                     }),
@@ -105,6 +106,12 @@ impl BluetoothPage {
             Message::StopScan => return self.stop(),
             Message::ScanTimeout(generation) if generation == self.scan_generation => return self.stop(),
             Message::ScanTimeout(_) => {}
+            Message::ScanStarted(Ok(())) => {}
+            Message::ScanStarted(Err(e)) => {
+                // Not ours to stop after all.
+                self.scanning = None;
+                self.error = Some(e);
+            }
             Message::Connect { device, paired } => {
                 self.error = None;
                 self.busy
@@ -177,20 +184,25 @@ impl BluetoothPage {
             adapter: bt.adapter.clone(),
             on: !bt.powered,
         }));
-        let scan_press = match bt.discovering {
-            true => Message::StopScan,
-            false => Message::Scan(bt.adapter.clone()),
+        // Only a scan we started can be stopped (BlueZ ties a scan to the
+        // client that asked for it). Another program's scan shows "Scan",
+        // which joins it, so leaving the page stops our share of it.
+        let ours = bt.discovering && self.scanning.is_some();
+        let scan_press = if ours {
+            Message::StopScan
+        } else {
+            Message::Scan(bt.adapter.clone())
         };
         let scan = button(
             row![
                 ui::icon(cfg, SEARCH),
-                theme::label(if bt.discovering { "Stop" } else { "Scan" }, cfg)
+                theme::label(if ours { "Stop" } else { "Scan" }, cfg)
             ]
             .spacing(6)
             .align_y(Alignment::Center),
         )
         .padding([8, 12])
-        .style(theme::tile(cfg, bt.discovering))
+        .style(theme::tile(cfg, ours))
         .on_press_maybe(bt.powered.then(|| wrap(scan_press)));
 
         let mut content = column![row![power, scan].spacing(8)].spacing(10);
