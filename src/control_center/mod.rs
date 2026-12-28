@@ -1,5 +1,5 @@
 //! Control center: a tabbed panel that drops down from the bar's edge.
-//! Tabs: overview, connections (Wi-Fi and Bluetooth pages), sound,
+//! Tabs: overview, notifications, connections (Wi-Fi and Bluetooth pages), sound,
 //! performance, battery. Each tab lives in its own file or folder; `ui.rs`
 //! has the shared pieces.
 //!
@@ -16,6 +16,7 @@
 
 mod battery;
 mod connections;
+mod notifications;
 mod overview;
 mod performance;
 mod sound_tab;
@@ -25,6 +26,7 @@ pub use connections::Page;
 
 use crate::app;
 use crate::config::{Config, PanelPosition, Position};
+use crate::notifications::{Message as Notify, Notifications};
 use crate::services::bluetooth::Bluetooth;
 use crate::services::mpris::{self, Action, Player};
 use crate::services::network::{self, Status};
@@ -50,6 +52,7 @@ const RAIL: u32 = 60;
 pub enum Tab {
     #[default]
     Overview,
+    Notifications,
     Connections(Page),
     Sound,
     Performance,
@@ -58,16 +61,18 @@ pub enum Tab {
 
 impl Tab {
     /// Tabs in rail order.
-    const ALL: [Tab; 5] = [
+    const ALL: [Tab; 6] = [
         Tab::Overview,
+        Tab::Notifications,
         Tab::Connections(Page::Wifi),
         Tab::Sound,
         Tab::Performance,
         Tab::Battery,
     ];
     /// Everything `ariel msg control-center <name>` can open.
-    const NAMED: [Tab; 6] = [
+    const NAMED: [Tab; 7] = [
         Tab::Overview,
+        Tab::Notifications,
         Tab::Connections(Page::Wifi),
         Tab::Connections(Page::Bluetooth),
         Tab::Sound,
@@ -79,6 +84,7 @@ impl Tab {
     pub fn name(self) -> &'static str {
         match self {
             Tab::Overview => "overview",
+            Tab::Notifications => "notifications",
             Tab::Connections(Page::Wifi) => "wifi",
             Tab::Connections(Page::Bluetooth) => "bluetooth",
             Tab::Sound => "sound",
@@ -102,6 +108,7 @@ impl Tab {
     fn title(self) -> &'static str {
         match self {
             Tab::Overview => "Overview",
+            Tab::Notifications => "Notifications",
             Tab::Connections(_) => "Connections",
             Tab::Sound => "Sound",
             Tab::Performance => "Performance",
@@ -112,6 +119,7 @@ impl Tab {
     fn icon(self) -> &'static str {
         match self {
             Tab::Overview => "\u{f062e}",
+            Tab::Notifications => "\u{f009a}",
             Tab::Connections(_) => "\u{f05a9}",
             Tab::Sound => "\u{f057e}",
             Tab::Performance => "\u{f0ee0}",
@@ -123,6 +131,7 @@ impl Tab {
     fn height(self) -> u32 {
         match self {
             Tab::Overview => 320,
+            Tab::Notifications => 560,
             Tab::Connections(_) => 560,
             Tab::Sound => 560,
             Tab::Performance => 450,
@@ -160,6 +169,7 @@ pub struct Context<'a> {
     pub audio: Option<&'a Audio>,
     pub net: Option<&'a Status>,
     pub bt: Option<&'a Bluetooth>,
+    pub notifications: &'a Notifications,
 }
 
 #[derive(Debug, Clone)]
@@ -190,11 +200,18 @@ pub enum Message {
     Battery(battery::Message),
     Sound(sound_tab::Message),
     Connections(connections::Message),
+    /// For `crate::notifications`; the app passes it on.
+    Notifications(Notify),
 }
 
 impl ControlCenter {
     pub fn is_open(&self) -> bool {
         self.window.is_some()
+    }
+
+    /// Whether `tab` is on screen.
+    pub fn shows(&self, tab: Tab) -> bool {
+        self.is_open() && self.tab == tab
     }
 
     pub fn window(&self) -> Option<Id> {
@@ -248,7 +265,7 @@ impl ControlCenter {
                     subs.push(time::every(Duration::from_secs(5)).map(|_| Message::Battery(battery::Message::Refresh)))
                 }
                 Tab::Connections(page) => subs.push(self.connections.subscription(page).map(Message::Connections)),
-                Tab::Overview | Tab::Sound => {}
+                Tab::Overview | Tab::Notifications | Tab::Sound => {}
             }
         }
         Subscription::batch(subs)
@@ -291,7 +308,7 @@ impl ControlCenter {
             Message::SetProfile(p) => return done(Task::perform(power_profile::set(p), Message::Done)),
             Message::Media(action) => return done(self.media(action)),
             Message::Done(Err(e)) => eprintln!("ariel: control center: {e}"),
-            Message::Done(Ok(())) => {}
+            Message::Done(Ok(())) | Message::Notifications(_) => {}
             Message::Performance(msg) => self.performance.update(msg),
             Message::Sound(msg) => self.sound.update(msg),
             Message::Connections(msg) => return done(self.connections.update(msg).map(Message::Connections)),
@@ -385,7 +402,7 @@ impl ControlCenter {
                     .show(page)
                     .map(|m| app::Message::ControlCenter(Message::Connections(m)))
             }
-            Tab::Overview | Tab::Sound => Task::none(),
+            Tab::Overview | Tab::Notifications | Tab::Sound => Task::none(),
         }
     }
 
@@ -424,6 +441,7 @@ impl ControlCenter {
 
         let content: Element<'_, Message> = match self.tab {
             Tab::Overview => overview::view(self, &ctx),
+            Tab::Notifications => notifications::view(&ctx),
             Tab::Sound => self.sound.view(cfg, ctx.audio),
             Tab::Connections(page) => self.connections.view(cfg, page, ctx.bt),
             Tab::Performance => self.performance.view(cfg),

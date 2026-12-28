@@ -37,6 +37,10 @@ pub enum Command {
     WallpaperNext,
     WallpaperSelector,
     Lock,
+    DndToggle,
+    /// Put the popups away, into the history.
+    NotificationsHide,
+    NotificationsClear,
 }
 
 const COMMANDS: &[(&str, Command)] = &[
@@ -53,6 +57,9 @@ const COMMANDS: &[(&str, Command)] = &[
     ("wallpaper-next", Command::WallpaperNext),
     ("wallpaper-selector", Command::WallpaperSelector),
     ("lock", Command::Lock),
+    ("dnd-toggle", Command::DndToggle),
+    ("notifications-hide", Command::NotificationsHide),
+    ("notifications-clear", Command::NotificationsClear),
 ];
 
 impl FromStr for Command {
@@ -102,7 +109,7 @@ pub fn client(args: &[String]) -> ExitCode {
         for (name, _) in COMMANDS {
             eprintln!("  {name}");
         }
-        eprintln!("  control-center <overview|wifi|bluetooth|sound|performance|battery>");
+        eprintln!("  control-center <overview|notifications|wifi|bluetooth|sound|performance|battery>");
         eprintln!("  screenshot <window|region|screen>");
         eprintln!("  record [window|region|screen]   (again to stop)");
         return ExitCode::FAILURE;

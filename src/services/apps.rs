@@ -93,6 +93,23 @@ fn fde_icon_theme() -> Option<String> {
     freedesktop_icons::default_theme_gtk()
 }
 
+/// The file for a themed icon name. Blocking.
+pub fn icon(name: &str) -> Option<PathBuf> {
+    find_icon(name, fde_icon_theme().as_deref())
+}
+
+/// The icon of the app with desktop id `id`, else a themed icon of that
+/// name. Blocking.
+pub fn app_icon(id: &str) -> Option<PathBuf> {
+    let file = format!("{id}.desktop");
+    fde::default_paths()
+        .map(|dir| dir.join(&file))
+        .find(|p| p.is_file())
+        .and_then(|p| fde::DesktopEntry::from_path(p, None::<&[&str]>).ok())
+        .and_then(|entry| icon(entry.icon()?))
+        .or_else(|| icon(id))
+}
+
 /// An icon name (themed lookup) or an absolute path.
 fn find_icon(icon: &str, theme: Option<&str>) -> Option<PathBuf> {
     if icon.starts_with('/') {
@@ -137,7 +154,7 @@ pub fn sanitize_exec(exec: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

@@ -28,6 +28,7 @@ src/
 │       ├── mod.rs     Kind enum (widget names used in config)
 │       ├── clock.rs, workspaces.rs, launcher_button.rs
 │       ├── battery.rs, sound.rs, network.rs, bluetooth.rs, performance.rs
+│       ├── notifications.rs bell + unread count; click opens the tab, middle-click toggles do not disturb
 │       ├── recording.rs   red dot + timer while recording (hidden otherwise), click stops
 │       └── control_center.rs  bar button; the panel is in src/control_center/
 ├── config/
@@ -49,9 +50,14 @@ src/
 │   ├── connections/   one tab, two pages (`Tab::Connections(Page)`), switch at the top
 │   │   ├── wifi.rs    on/off, network list, connect (password prompt), disconnect, forget
 │   │   └── bluetooth.rs power, scan (auto-stops after 30 s or on leaving), connect/pair, disconnect, forget, battery
+│   ├── notifications.rs history list, do not disturb, clear all (state lives in src/notifications/)
 │   ├── sound_tab.rs   output/input pickers + volumes, per-app volume (`sound` clashes with the service)
 │   ├── performance.rs CPU history + per core, memory/swap, temps, load (1s ticks while visible)
 │   └── battery.rs     stats, charge limit (asusd or UPower), power profile
+├── notifications/     popups (one surface, resized to fit), history, do not disturb
+│   ├── mod.rs         state: items (popup and/or history), timers, hover, limits (+ tests)
+│   ├── glint.rs       time left, as light on the popup's top border (own widget: redraws only the popups' surface)
+│   └── card.rs        one notification's look; measures and cuts popup text so the surface height is known
 ├── osd/               volume/brightness overlay surface, opened on demand, closed by a timer
 ├── format.rs          {placeholder} filling for widget format strings
 ├── services/          backends, no UI: data types, event streams, actions
@@ -68,6 +74,7 @@ src/
 │   ├── bluetooth_agent.rs  org.bluez.Agent1 pairing agent: auto-accepts "just works" for devices we pair, prompts the Bluetooth page otherwise
 │   ├── brightness.rs  /sys/class/backlight read, logind SetBrightness write
 │   ├── wifi.rs        NetworkManager wifi: APs (deduped by SSID), saved profiles, connect/disconnect/forget/scan; runs only while the tab is open
+│   ├── notifications/ org.freedesktop.Notifications server: mod.rs (calls, signals, ids), text.rs (strip markup), icon.rs (pictures, scaled to ≤96 px)
 │   ├── sound.rs       PulseAudio: outputs, inputs, app streams as one `Audio` snapshot (libpulse, own thread)
 │   └── performance.rs /proc/stat, /proc/meminfo, hwmon temps
 ```
@@ -105,12 +112,23 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Protocols umbriel supports that ariel will need: wlr-layer-shell, ext-session-lock-v1, wlr-screencopy, ext-image-copy-capture, wlr/ext data-control (clipboard), ext-workspace, foreign-toplevel, umbriel-screen-capture-v1. It also has an audio-spectrum input (64 bands) that Noctalia feeds.
 
 ## Commands (`ariel msg`)
+- `dnd-toggle`, `notifications-hide` (popups → history), `notifications-clear`, and `control-center notifications`.
 - Also `launcher`, `lock`, `wallpaper-next`, `wallpaper-selector`, `screenshot window|region|screen`, `record [window|region|screen]` (again, with or without a mode, stops). Internal: `screenshot-ready <dir>` (sent by the `__screenshot` child). `ariel lock` (no `msg`) runs the locker directly.
-- `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `control-center [overview|wifi|bluetooth|sound|performance|battery]`, `media-toggle`, `media-next`, `media-previous`. The volume/brightness names match `noctalia msg …`; Noctalia's media ones are `media toggle` etc. (with a space). Swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
+- `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `control-center [overview|notifications|wifi|bluetooth|sound|performance|battery]`, `media-toggle`, `media-next`, `media-previous`. The volume/brightness names match `noctalia msg …`; Noctalia's media ones are `media toggle` etc. (with a space). Swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
 - Any sink volume/mute change shows the OSD (unless the control center is open), from keys, the bar or another app. Brightness only shows when changed through ariel, because sysfs brightness writes don't notify.
 - The sound service always runs now (not only with the sound widget), since keys and the OSD need it.
 - Add a command: a variant + name in `ipc::COMMANDS`, then a match arm in `App::command`.
 - The reply `ok` means queued, not done. Each client gets its own task with a 2 s read deadline, so a stuck client can't block keybinds. `screenshot-ready <dir>` only accepts a directory directly inside the screenshot cache (its directory is deleted afterwards).
+
+## Notifications
+- One item list holds popups and history. A popup that times out moves to the history **without** `NotificationClosed`, so its actions keep working there (like GNOME; `notify-send --wait` therefore waits until it's dismissed). Exceptions: `transient` ones are dropped, and an explicit `expire_timeout` sends "expired" and leaves a history entry without actions.
+- The history and do not disturb are in memory only: both reset when ariel restarts.
+- We queue for the bus name (no flags), so ariel takes over when another daemon quits. `enabled = false` drops the connection and the name.
+- Default/button actions send `ActivationToken` first so the app may focus itself. umbriel only gives tokens to programs it spawns, so `umbriel::activation_token` has it spawn `ariel __activation-token <socket>`, which sends its `$XDG_ACTIVATION_TOKEN` back.
+- `body-markup` isn't advertised; known tags are stripped anyway because some apps send them.
+- Pictures over 1 MP are decoded in a child (`ariel __notification-icon`), same reason as wallpaper thumbnails.
+- A `SizeChange` sent before iced_layershell has created the surface is silently lost, so the size is sent again on the window's `Opened` event.
+- zbus is built without its `proxy` feature: use `MatchRule`/`call_method`, not `fdo::DBusProxy`.
 
 ## Gotchas
 - iced's image atlas (2048 px layers) silently draws nothing for some larger images. Wallpapers are pre-scaled to the output's exact pixel size and cut into ≤2048 px PNG tiles in `~/.cache/ariel/wallpaper/`, drawn by path so iced drops the CPU copy after upload. Scaling is serialized and followed by `malloc_trim`, otherwise RSS stays ~500 MB after decoding a 4K image.
@@ -142,6 +160,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Screenshots: umbriel's `screenshot-*` actions take a `pipe` shell command that gets the PNG on stdin (and skip umbriel's own save/clipboard). ariel passes `'<current_exe>' __screenshot '<dir>' '<socket>'`; the child stores `shot.png`, cuts ≤1024 px PNG tiles, then sends `screenshot-ready`. Dirs live in `~/.cache/ariel/screenshots/`; each new shot clears the others. Copy is `wl-copy --type image/png`.
 - Recording: wf-recorder gets `-y -f <file>` plus `-o <output>` or `-g "x,y WxH"` (window: umbriel `focused-window` x/y/w/h, layout coordinates; region: slurp's output). Stop = SIGINT (PDEATHSIG is SIGINT too, so the file is finished if ariel dies). Its stderr goes to `~/.cache/ariel/wf-recorder.log` (a pipe nobody reads would block it). It only grabs frames on damage, so an idle screen gives a low frame rate.
 - Image files are decoded by content (`ImageReader::with_guessed_format`): `wallhaven-ex.png` is really a JPEG.
+- Fully isolated nested session (what the notification checks used): give umbriel its own `XDG_RUNTIME_DIR` plus `WLR_BACKENDS=headless`, and find its socket there. Picking `wayland-N` out of its log once matched the real session. Wrap it in `dbus-run-session --config-file=<own conf>` (NixOS has no default session.conf there). No sound service in it.
 - Testing overlays safely: run a nested `umbriel -c <empty.toml>` (it prints its `WAYLAND_DISPLAY`), `umbriel output-create TEST 1920x1200` with `UMBRIEL_SOCKET` pointing at the nested socket, start the dev ariel there (`LD_LIBRARY_PATH` from the dev shell), screenshot with `grim -o TEST` (`nix build nixpkgs#grim`). `wlrctl keyboard type l` sends letters (not arrows).
 - Verify live behaviour with `umbriel layers --json` (filter on `namespace == "ariel-bar"` and the process's `pid`).
 
@@ -164,15 +183,20 @@ Done:
 6. ✅ Launcher, wallpapers (still + video), lock screen + idle (dim, lock, screen off, suspend, lock before sleep)
 6a. ✅ Wallpaper selector (`ariel msg wallpaper-selector`): fanned cards from `wallpaper.images` / `wallpaper.videos`, preview behind, arrows/scroll/click, Enter or click the middle card applies
 
+7. ✅ Notifications: server, popups, history tab, bell widget, do not disturb
+
 Next:
-6. Notifications: own `org.freedesktop.Notifications` server (`src/notifications/`)
 8. Clipboard history picker (data-control)
 11. ✅ Screenshots (window/region/screen → review overlay with Copy/Save) and recording (window/region/screen, toggle), `[screenshot]` / `[recording]` config
 12. Package into the NixOS flake (`~/.config/NixOS`) as an input + a systemd user service on `umbriel-session.target`, then retire Noctalia
 
 Ideas: follow umbriel's `theme` event for colours. Popups via iced_layershell `NewPopUp`.
 
+## Known bugs
+- Hotplug: the bar for a newly connected output can open on another output (seen with virtual outputs, 2026-12-28). `sync_bars` runs on umbriel's `outputs` event, sometimes before layershellev has the new `wl_output`'s name in `xdg_info_cache`; `OutputOption::OutputName` then resolves to `None` and the compositor picks.
+
 ## Unverified so far
+- Notifications: checked in a nested umbriel with virtual clicks: timeouts, hover, replace, dismiss, default/button actions, tokens sent, do not disturb, history tab, name hand-over, output removal, positions. Not checked: real apps (browser, chat, Electron), whether a token really focuses the app's window, middle-click on the bell, clicks inside the history tab, the real screen's scale.
 - Lock screen: confirmed by the owner (look, video-still background appearing with the widgets, unlocking). Idle timeouts set but not yet observed end to end; suspend and lock-before-sleep haven't run for real (the inhibitor is taken).
 - Screenshots/recording, checked in a nested umbriel: window and screen shots, the review overlay layout, `c` copies (clipboard offers image/png), clicking Save writes the file, recording screen and window (files play), the bar timer. Not checked: region modes (umbriel's selector and slurp need a real drag), Enter/Esc keys on the overlay, audio, a VAAPI codec, anything on the real screen.
 - Wallpaper selector: checked in a nested umbriel on a 1920×1200 virtual output: layout, thumbnails (cold and cached), preview, click-to-select, click-to-apply, scroll, `h`/`l`/Space (wlrctl can't send arrows/Enter/Esc), the saved choice reopening selected, memory. Not seen on the real laptop screen (scale 1.33) yet; arrows/Enter/Esc/Shift+Enter, Home/End, applying a video, and multiple outputs haven't been pressed for real.

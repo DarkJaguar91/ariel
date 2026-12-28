@@ -1,16 +1,18 @@
 //! Client for umbriel's IPC socket: one JSON object per line.
 //! See umbriel's docs/user/ipc.md.
 
+use super::apps::shell_quote;
 use iced::futures::channel::mpsc::Sender;
 use iced::futures::{SinkExt, Stream};
 use iced::stream;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Workspace {
@@ -110,6 +112,56 @@ pub async fn switch_workspace(index: u32, output: String) -> Result<(), String> 
     }))
     .await
     .map(|_| ())
+}
+
+/// How long umbriel gets to start the token helper.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// An activation token, which lets the app given it focus its window.
+/// umbriel only hands them to programs it spawns, so have it spawn
+/// `ariel __activation-token <socket>`, which sends its own back to us.
+pub async fn activation_token() -> Result<String, String> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let runtime = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "no XDG_RUNTIME_DIR")?;
+    let path = PathBuf::from(runtime).join(format!("ariel-token-{}-{n}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let token = tokio::time::timeout(TOKEN_TIMEOUT, spawn_for_token(&listener, &path)).await;
+    let _ = std::fs::remove_file(&path);
+    token.map_err(|_| "timed out".to_owned())?
+}
+
+async fn spawn_for_token(listener: &UnixListener, path: &Path) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let command = format!(
+        "{} __activation-token {}",
+        shell_quote(&exe.to_string_lossy()),
+        shell_quote(&path.to_string_lossy())
+    );
+    request(json!({"cmd": "action", "action": "spawn", "command": command})).await?;
+    let (mut stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
+    let mut token = String::new();
+    stream.read_to_string(&mut token).await.map_err(|e| e.to_string())?;
+    if token.is_empty() {
+        return Err("umbriel gave none".into());
+    }
+    Ok(token)
+}
+
+/// `ariel __activation-token <socket>`: see [`activation_token`].
+pub fn token_child_main(args: &[String]) -> std::process::ExitCode {
+    use std::io::Write;
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
+    let sent = args
+        .first()
+        .and_then(|path| std::os::unix::net::UnixStream::connect(path).ok())
+        .is_some_and(|mut s| s.write_all(token.as_bytes()).is_ok());
+    if sent {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
 }
 
 /// Live event stream. Reconnects if umbriel restarts.

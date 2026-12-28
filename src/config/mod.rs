@@ -26,6 +26,7 @@ pub struct Config {
     pub performance: Performance,
     pub brightness: Brightness,
     pub osd: Osd,
+    pub notifications: Notifications,
     pub control_center: ControlCenter,
     pub launcher: Launcher,
     pub wallpaper: Wallpaper,
@@ -65,6 +66,7 @@ impl Default for Bar {
                 Kind::Bluetooth,
                 Kind::Sound,
                 Kind::Battery,
+                Kind::Notifications,
                 Kind::ControlCenter,
             ],
         }
@@ -288,6 +290,58 @@ pub enum OsdPosition {
     Top,
     Bottom,
     Center,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Notifications {
+    /// Be the session's notification server.
+    pub enabled: bool,
+    pub position: NotificationPosition,
+    /// Distance from the screen edges (and the bar).
+    pub margin: i32,
+    pub width: u32,
+    /// Milliseconds a popup stays; 0 keeps it until dismissed. Apps may
+    /// ask for something else.
+    pub timeout: u64,
+    /// The same for critical ones.
+    pub critical_timeout: u64,
+    /// Most popups at once; older ones move to the history.
+    pub max_visible: usize,
+    /// How many the history keeps.
+    pub history: usize,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: NotificationPosition::TopRight,
+            margin: 8,
+            width: 380,
+            timeout: 6000,
+            critical_timeout: 0,
+            max_visible: 5,
+            history: 100,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotificationPosition {
+    TopLeft,
+    Top,
+    TopRight,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl NotificationPosition {
+    pub fn is_bottom(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::Bottom | Self::BottomRight)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

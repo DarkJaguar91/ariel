@@ -11,12 +11,13 @@ padding = 8             # space between the bar's edges and its widgets
 spacing = 12            # space between widgets in a section
 # Widgets: "workspaces", "clock", "battery", "sound", "network", "bluetooth",
 # "performance", "control-center" (button that opens the panel), "launcher"
-# (button that opens the app launcher). Status widgets hide themselves when there's nothing to show
+# (button that opens the app launcher), "notifications" (bell with the unread
+# count), "recording" (shows while recording). Status widgets hide themselves when there's nothing to show
 # (no battery, service not running), and their backends only run while
 # they're in the bar.
 left = ["launcher", "workspaces"]
 center = ["clock"]
-right = ["recording", "performance", "network", "bluetooth", "sound", "battery", "control-center"]
+right = ["recording", "performance", "network", "bluetooth", "sound", "battery", "notifications", "control-center"]
 
 [colors]                # "#rrggbb" or "#rrggbbaa"
 background = "#1a1b26eb"
@@ -73,7 +74,24 @@ width = 320
 height = 56
 timeout = 1500          # milliseconds before it hides
 
-[control_center]        # `ariel msg control-center [overview|wifi|bluetooth|sound|performance|battery]`, the
+[notifications]         # ariel is the session's notification server. If another
+                        # daemon already is, it takes over when that one quits.
+                        # The light on a popup's top border is the time it has left;
+                        # pointing at the popups pauses it. Click a popup: its default action, or dismiss. Right-click:
+                        # dismiss. Popups that time out wait in the control center's
+                        # Notifications tab (click the bell; middle-click it for do
+                        # not disturb). Also `ariel msg dnd-toggle`,
+                        # `notifications-hide` and `notifications-clear`.
+enabled = true
+position = "top-right"  # "top-left", "top", "top-right", "bottom-left", "bottom", "bottom-right"
+margin = 8              # distance from the screen edges and the bar
+width = 380
+timeout = 6000          # milliseconds; 0 = until dismissed. Apps can ask for their own
+critical_timeout = 0    # the same for critical ones, which also ignore do not disturb
+max_visible = 5         # older popups move to the history
+history = 100           # how many the history keeps (until ariel restarts)
+
+[control_center]        # `ariel msg control-center [overview|notifications|wifi|bluetooth|sound|performance|battery]`, the
                         # bar button, or click the battery/performance widgets.
                         # Closes on Esc, on clicking a window, or on toggling again.
 position = "right"      # "left", "center" or "right"; opens on the bar's edge

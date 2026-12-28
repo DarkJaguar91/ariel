@@ -9,6 +9,7 @@ mod idle;
 mod ipc;
 mod launcher;
 mod lock;
+mod notifications;
 mod osd;
 mod services;
 mod theme;
@@ -25,6 +26,8 @@ fn main() -> std::process::ExitCode {
         Some("msg") => return ipc::client(&args[1..]),
         Some("lock") => return lock::run(&args[1..]),
         Some("__cache") => return wallpaper::cache_job(&args[1..]),
+        Some("__notification-icon") => return services::notifications::icon_child_main(&args[1..]),
+        Some("__activation-token") => return services::umbriel::token_child_main(&args[1..]),
         Some("__screenshot") => return capture::screenshot::child_main(&args[1..]),
         _ => {}
     }

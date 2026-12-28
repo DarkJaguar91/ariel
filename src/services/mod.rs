@@ -11,6 +11,7 @@ pub mod idle;
 pub mod logind;
 pub mod mpris;
 pub mod network;
+pub mod notifications;
 pub mod performance;
 pub mod power_profile;
 pub mod sound;
