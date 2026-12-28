@@ -90,6 +90,12 @@ height = 520
 interval = 0            # seconds between slideshow changes; 0 = pick once
 fit = "cover"           # "cover", "contain" or "fill" (images)
 video_options = ""      # extra mpv options for video wallpapers
+# `ariel msg wallpaper-selector` opens the full-screen selector: cards of
+# everything in these two directories (subfolders too). Its choice is kept
+# in ~/.local/state/ariel/wallpaper.json and wins over `path` / `outputs`
+# until you change those.
+images = "~/Pictures/Wallpapers"
+videos = "~/Videos/Wallpapers"
 # [wallpaper.outputs]   # per-output overrides
 # "DP-3" = "~/Pictures/Wallpapers/other.jpg"
 # `ariel msg wallpaper-next` picks the next slideshow file now.

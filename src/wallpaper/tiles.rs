@@ -19,6 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const TILE: u32 = 2048;
+/// The selector's previews use smaller tiles. iced uploads images through
+/// a staging belt of 4 MiB chunks and keeps every chunk it ever made for
+/// reuse; an image larger than a chunk gets a new chunk its own size, and
+/// on the GL backend that's heap memory kept for good (~80 MB after
+/// browsing a few differently sized previews). 1024² RGBA is exactly 4 MiB.
+const PREVIEW_TILE: u32 = 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tile {
@@ -53,24 +59,24 @@ fn key(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> String {
 }
 
 /// Tile sizes along one axis: full tiles, then the remainder.
-fn spans(total: u32) -> Vec<u32> {
-    let mut out = vec![TILE; (total / TILE) as usize];
-    if !total.is_multiple_of(TILE) {
-        out.push(total % TILE);
+fn spans(total: u32, tile: u32) -> Vec<u32> {
+    let mut out = vec![tile; (total / tile) as usize];
+    if !total.is_multiple_of(tile) {
+        out.push(total % tile);
     }
     out
 }
 
-fn layout(dir: &Path, width: u32, height: u32) -> Prepared {
-    let rows = spans(height)
+fn layout(dir: &Path, width: u32, height: u32, tile: u32, ext: &str) -> Prepared {
+    let rows = spans(height, tile)
         .into_iter()
         .enumerate()
         .map(|(r, h)| {
-            spans(width)
+            spans(width, tile)
                 .into_iter()
                 .enumerate()
                 .map(|(c, w)| Tile {
-                    path: dir.join(format!("{r}-{c}.png")),
+                    path: dir.join(format!("{r}-{c}.{ext}")),
                     width: w,
                     height: h,
                 })
@@ -86,7 +92,7 @@ pub fn prepare(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> Result
         return Err("output has no size yet".into());
     }
     let dir = cache_dir().join(key(src, width, height, fit));
-    let prepared = layout(&dir, width, height);
+    let prepared = layout(&dir, width, height, TILE, "png");
     if dir.join("done").exists() {
         return Ok(prepared);
     }
@@ -105,7 +111,7 @@ pub fn prepare(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> Result
 }
 
 fn render(src: &Path, dir: &Path, prepared: &Prepared, width: u32, height: u32, fit: WallpaperFit) -> Result<(), String> {
-    let img = image::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let img = open(src)?;
     let scaled = scale(img, width, height, fit);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut y = 0;
@@ -129,7 +135,7 @@ pub fn fit_within(src: &Path, max: u32) -> Result<PathBuf, String> {
     if out.exists() {
         return Ok(out);
     }
-    let img = image::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let img = open(src)?;
     let scaled = if img.width() > max || img.height() > max {
         img.resize(max, max, FilterType::CatmullRom)
     } else {
@@ -168,6 +174,192 @@ pub fn video_still(src: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// Selector thumbnails and previews are made by a short-lived child
+/// process (`ariel __cache …`, see [`child_main`]): decoding a big picture
+/// in the shell left ~100 MB in its heap that `malloc_trim` couldn't give
+/// back (measured after browsing 16 new previews). A child's memory all
+/// goes when it exits. These wrappers return at once when it's cached.
+pub fn thumbnail_in_child(src: &Path, video: bool, width: u32, height: u32) -> Result<PathBuf, String> {
+    if let Some(path) = cached_thumbnail(src, width, height) {
+        return Ok(path);
+    }
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    child(&["thumbnail", &src.to_string_lossy(), flag(video), &width.to_string(), &height.to_string()])?;
+    cached_thumbnail(src, width, height).ok_or_else(|| format!("{}: no thumbnail made", src.display()))
+}
+
+pub fn preview_in_child(src: &Path, video: bool, width: u32, height: u32, fit: WallpaperFit) -> Result<Prepared, String> {
+    if let Some(prepared) = cached_preview(src, width, height, fit) {
+        return Ok(prepared);
+    }
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (width.to_string(), height.to_string());
+    child(&["preview", &src.to_string_lossy(), flag(video), &w, &h, fit_name(fit)])?;
+    cached_preview(src, width, height, fit).ok_or_else(|| format!("{}: no preview made", src.display()))
+}
+
+fn flag(on: bool) -> &'static str {
+    if on { "1" } else { "0" }
+}
+
+fn fit_name(fit: WallpaperFit) -> &'static str {
+    match fit {
+        WallpaperFit::Cover => "cover",
+        WallpaperFit::Contain => "contain",
+        WallpaperFit::Fill => "fill",
+    }
+}
+
+fn child(args: &[&str]) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("__cache").args(args).stdin(std::process::Stdio::null());
+    // SAFETY: prctl is async-signal-safe, which is all pre_exec requires.
+    // The child dies with the shell rather than finishing for nobody.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    let out = cmd.output().map_err(|e| format!("ariel __cache: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+/// `ariel __cache thumbnail <src> <video 0|1> <w> <h>` or
+/// `ariel __cache preview <src> <video 0|1> <w> <h> <fit>`: make one cached
+/// file and exit. Only the shell runs this.
+pub fn child_main(args: &[String]) -> std::process::ExitCode {
+    let result = (|| {
+        let arg = |i: usize| args.get(i).map(String::as_str).ok_or("missing argument");
+        let num = |i: usize| arg(i)?.parse::<u32>().map_err(|e| e.to_string());
+        let (src, video) = (Path::new(arg(1)?), arg(2)? == "1");
+        match arg(0)? {
+            "thumbnail" => thumbnail(src, video, num(3)?, num(4)?).map(drop),
+            "preview" => {
+                let fit = match arg(5)? {
+                    "contain" => WallpaperFit::Contain,
+                    "fill" => WallpaperFit::Fill,
+                    _ => WallpaperFit::Cover,
+                };
+                preview(src, video, num(3)?, num(4)?, fit).map(drop)
+            }
+            other => Err(format!("unknown cache job {other:?}")),
+        }
+    })();
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// Where a selector card's thumbnail for `src` is (or will be) cached:
+/// `width`×`height` px, cropped to that shape.
+fn thumbnail_path(src: &Path, width: u32, height: u32) -> PathBuf {
+    cache_dir().join("thumbs").join(format!("{}.jpg", key(src, width, height, WallpaperFit::Cover)))
+}
+
+/// The cached thumbnail, if it's been made already. Cheap (one stat).
+pub fn cached_thumbnail(src: &Path, width: u32, height: u32) -> Option<PathBuf> {
+    let path = thumbnail_path(src, width, height);
+    path.exists().then_some(path)
+}
+
+/// Blocking: a `width`×`height` JPEG of `src` (a video's still frame),
+/// cropped to fill, cached. Small (~100 KB), for selector cards.
+fn thumbnail(src: &Path, video: bool, width: u32, height: u32) -> Result<PathBuf, String> {
+    let out = thumbnail_path(src, width, height);
+    if out.exists() {
+        return Ok(out);
+    }
+    let image = if video { video_still(src)? } else { src.to_path_buf() };
+    let img = open(&image)?;
+    // A cheap pre-shrink first; resize_to_fill on a full 8K image is slow.
+    let img = if img.width() > width * 3 && img.height() > height * 3 {
+        img.thumbnail(width * 2, height * 2)
+    } else {
+        img
+    };
+    save_jpeg(&img.resize_to_fill(width, height, FilterType::CatmullRom).to_rgb8(), &out, 88)?;
+    Ok(out)
+}
+
+/// Blocking: what `src` (a video's still frame) looks like as the
+/// wallpaper of a `width`×`height` output, as JPEG tiles of at most
+/// `PREVIEW_TILE` px, cached. The selector draws it behind the cards.
+fn preview(src: &Path, video: bool, width: u32, height: u32, fit: WallpaperFit) -> Result<Prepared, String> {
+    if width == 0 || height == 0 {
+        return Err("output has no size yet".into());
+    }
+    let (dir, prepared) = preview_layout(src, width, height, fit);
+    if dir.join("done").exists() {
+        return Ok(prepared);
+    }
+    let image = if video { video_still(src)? } else { src.to_path_buf() };
+    let result = (|| {
+        let img = open(&image)?;
+        let scaled = DynamicImage::ImageRgba8(scale(img, width, height, fit)).to_rgb8();
+        let mut y = 0;
+        for row in &prepared.rows {
+            let mut x = 0;
+            for tile in row {
+                let part = scaled.view(x, y, tile.width, tile.height).to_image();
+                save_jpeg(&part, &tile.path, 90)?;
+                x += tile.width;
+            }
+            y += row.first().map_or(0, |t| t.height);
+        }
+        std::fs::write(dir.join("done"), b"").map_err(|e| e.to_string())
+    })();
+    result.map(|()| prepared)
+}
+
+fn preview_layout(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> (PathBuf, Prepared) {
+    let dir = cache_dir().join("previews").join(key(src, width, height, fit));
+    let prepared = layout(&dir, width, height, PREVIEW_TILE, "jpg");
+    (dir, prepared)
+}
+
+fn cached_preview(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> Option<Prepared> {
+    let (dir, prepared) = preview_layout(src, width, height, fit);
+    dir.join("done").exists().then_some(prepared)
+}
+
+/// Written to a temporary name first, so a half-written file never looks cached.
+fn save_jpeg(img: &image::RgbImage, path: &Path, quality: u8) -> Result<(), String> {
+    use image::codecs::jpeg::JpegEncoder;
+    let dir = path.parent().ok_or("no cache directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = path.with_extension("tmp");
+    let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    JpegEncoder::new_with_quality(std::io::BufWriter::new(file), quality)
+        .encode_image(img)
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Decode by content, not extension: some downloads are JPEGs named
+/// `.png`.
+fn open(path: &Path) -> Result<DynamicImage, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    image::ImageReader::open(path)
+        .map_err(|e| fail(&e))?
+        .with_guessed_format()
+        .map_err(|e| fail(&e))?
+        .decode()
+        .map_err(|e| fail(&e))
+}
+
 /// PNG with fast compression: these are a local cache, written once.
 fn save_fast(img: &RgbaImage, path: &Path) -> Result<(), String> {
     use image::ImageEncoder;
@@ -201,15 +393,16 @@ mod tests {
 
     #[test]
     fn span_sizes() {
-        assert_eq!(spans(1800), vec![1800]);
-        assert_eq!(spans(2048), vec![2048]);
-        assert_eq!(spans(2880), vec![2048, 832]);
-        assert_eq!(spans(5000), vec![2048, 2048, 904]);
+        assert_eq!(spans(1800, TILE), vec![1800]);
+        assert_eq!(spans(2048, TILE), vec![2048]);
+        assert_eq!(spans(2880, TILE), vec![2048, 832]);
+        assert_eq!(spans(5000, TILE), vec![2048, 2048, 904]);
+        assert_eq!(spans(1800, PREVIEW_TILE), vec![1024, 776]);
     }
 
     #[test]
     fn layout_covers_everything() {
-        let p = layout(Path::new("/x"), 2880, 1800);
+        let p = layout(Path::new("/x"), 2880, 1800, TILE, "png");
         assert_eq!(p.rows.len(), 1);
         assert_eq!(p.rows[0].iter().map(|t| t.width).sum::<u32>(), 2880);
     }

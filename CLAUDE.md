@@ -30,6 +30,7 @@ src/
 ├── backdrop.rs        invisible full-screen click catcher under popups
 ├── launcher/          app launcher (mod.rs) + launch history/frecency (history.rs)
 ├── wallpaper/         per-output wallpaper: stills drawn by ariel (tiles.rs pre-scales + tiles ≤2048 px), videos via mpvpaper
+│   └── selector/      full-screen picker: cards fanned like a hand (fan.rs, custom widget), live preview behind; choices in ~/.local/state/ariel/wallpaper.json
 ├── lock/              `ariel lock`: separate ext-session-lock process (iced_sessionlock) + PAM (auth.rs)
 ├── idle/              dim → lock → screen off → suspend; lock before sleep / on lock-session
 ├── ipc/               `ariel msg <cmd>` client + socket server ($XDG_RUNTIME_DIR/ariel-$WAYLAND_DISPLAY.sock)
@@ -101,7 +102,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Protocols umbriel supports that ariel will need: wlr-layer-shell, ext-session-lock-v1, wlr-screencopy, ext-image-copy-capture, wlr/ext data-control (clipboard), ext-workspace, foreign-toplevel, umbriel-screen-capture-v1. It also has an audio-spectrum input (64 bands) that Noctalia feeds.
 
 ## Commands (`ariel msg`)
-- Also `launcher`, `lock`, `wallpaper-next`. `ariel lock` (no `msg`) runs the locker directly.
+- Also `launcher`, `lock`, `wallpaper-next`, `wallpaper-selector`. `ariel lock` (no `msg`) runs the locker directly.
 - `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `control-center [overview|wifi|bluetooth|sound|performance|battery]`, `media-toggle`, `media-next`, `media-previous`. The volume/brightness names match `noctalia msg …`; Noctalia's media ones are `media toggle` etc. (with a space). Swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
 - Any sink volume/mute change shows the OSD (unless the control center is open), from keys, the bar or another app. Brightness only shows when changed through ariel, because sysfs brightness writes don't notify.
 - The sound service always runs now (not only with the sound widget), since keys and the OSD need it.
@@ -128,6 +129,14 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - iced wants `&'static str` font names. `config::intern` leaks each distinct family name once.
 - An invalid strftime string panics in chrono's `to_string`, so the clock formats with `write!` and falls back to an error string.
 - Test against a throwaway config with `XDG_CONFIG_HOME=<tmpdir>` so you don't touch the real `~/.config/ariel`.
+- The NixOS service's PATH is only coreutils/grep/sed/systemd, so the package wraps `bin/ariel` with mpvpaper + mpv on PATH (`runtimePrograms` in flake.nix). Before that, video wallpapers silently failed under the service ("mpvpaper: No such file or directory" in `journalctl --user -u ariel`). Any new external program goes in that list.
+- Wallpaper selector memory: decoding big pictures in the shell left ~100 MB in its heap that `malloc_trim` didn't return, so thumbnails and previews are made by a child (`ariel __cache thumbnail|preview …`, `tiles::child_main`) and the shell only reads the cached JPEGs. iced uploads images through a `StagingBelt` of 4 MiB chunks and keeps every chunk forever; a bigger image gets a chunk its own size (heap memory on the GL backend), so previews are cut into ≤1024² tiles. Measured: +17 MB anon after browsing, flat across opens.
+- iced can't rotate quads, and an image's `border_radius` is applied to its unrotated bounds. The fan draws card frames/shadows as hand-built triangle meshes (with a fading fringe for antialiasing) and thumbnails as rotated images, one `with_layer` per card, since within a layer iced draws all meshes before all images.
+- Selector video previews: mpvpaper `--layer top`, above an opaque ariel surface on the top layer (the still preview, created first; umbriel stacks later surfaces above earlier ones within a layer), below the transparent card overlay. Making the overlay transparent once umbriel reported mpvpaper's surface `mapped` still flashed the windows: mapped ≠ a real frame yet. Checked with a red kitty window in a nested umbriel and bursts of `grim -t ppm` frames.
+- Fan stacking order is a stable sort of last frame's order (`fan::restack`). Any fixed tie-break made a neighbour pop over the other when the hand came to rest in one of the two directions.
+- Don't `pkill`/`pgrep -f target/release/ariel` while testing: the owner may be running that binary (`ariel-dev` unit). Copy it to the scratchpad and match that path.
+- Image files are decoded by content (`ImageReader::with_guessed_format`): `wallhaven-ex.png` is really a JPEG.
+- Testing overlays safely: run a nested `umbriel -c <empty.toml>` (it prints its `WAYLAND_DISPLAY`), `umbriel output-create TEST 1920x1200` with `UMBRIEL_SOCKET` pointing at the nested socket, start the dev ariel there (`LD_LIBRARY_PATH` from the dev shell), screenshot with `grim -o TEST` (`nix build nixpkgs#grim`). `wlrctl keyboard type l` sends letters (not arrows).
 - Verify live behaviour with `umbriel layers --json` (filter on `namespace == "ariel-bar"` and the process's `pid`).
 
 ## Roadmap
@@ -147,6 +156,7 @@ Done:
 5d. Media tab (all players, progress, artwork)
 
 6. ✅ Launcher, wallpapers (still + video), lock screen + idle (dim, lock, screen off, suspend, lock before sleep)
+6a. ✅ Wallpaper selector (`ariel msg wallpaper-selector`): fanned cards from `wallpaper.images` / `wallpaper.videos`, preview behind, arrows/scroll/click, Enter or click the middle card applies
 
 Next:
 6. Notifications: own `org.freedesktop.Notifications` server (`src/notifications/`)
@@ -158,6 +168,7 @@ Ideas: follow umbriel's `theme` event for colours. Popups via iced_layershell `N
 
 ## Unverified so far
 - Lock screen: confirmed by the owner (look, video-still background appearing with the widgets, unlocking). Idle timeouts set but not yet observed end to end; suspend and lock-before-sleep haven't run for real (the inhibitor is taken).
+- Wallpaper selector: checked in a nested umbriel on a 1920×1200 virtual output: layout, thumbnails (cold and cached), preview, click-to-select, click-to-apply, scroll, `h`/`l`/Space (wlrctl can't send arrows/Enter/Esc), the saved choice reopening selected, memory. Not seen on the real laptop screen (scale 1.33) yet; arrows/Enter/Esc/Shift+Enter, Home/End, applying a video, and multiple outputs haven't been pressed for real.
 - Wallpaper: still (tiled) checked on a virtual output; video starts mpvpaper and dies with ariel. Slideshow rotation and per-output overrides haven't been watched.
 - Launcher: confirmed working by the owner (`Mod` opens it).
 - Wi-Fi tab: list, scan and the connected network's buttons are checked. Connecting, the password prompt, disconnect and forget haven't been clicked (testing them from a session that runs over this wifi would cut it off). Hidden networks and enterprise (802.1X) logins aren't supported yet.

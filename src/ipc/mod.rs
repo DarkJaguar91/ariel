@@ -27,6 +27,7 @@ pub enum Command {
     MediaPrevious,
     Launcher,
     WallpaperNext,
+    WallpaperSelector,
     Lock,
 }
 
@@ -42,6 +43,7 @@ const COMMANDS: &[(&str, Command)] = &[
     ("media-previous", Command::MediaPrevious),
     ("launcher", Command::Launcher),
     ("wallpaper-next", Command::WallpaperNext),
+    ("wallpaper-selector", Command::WallpaperSelector),
     ("lock", Command::Lock),
 ];
 

@@ -24,6 +24,7 @@ fn main() -> std::process::ExitCode {
     match args.first().map(String::as_str) {
         Some("msg") => return ipc::client(&args[1..]),
         Some("lock") => return lock::run(&args[1..]),
+        Some("__cache") => return wallpaper::cache_job(&args[1..]),
         _ => {}
     }
     match run() {

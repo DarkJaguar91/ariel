@@ -343,7 +343,7 @@ pub struct Lock {
     pub clock_format: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Wallpaper {
     /// Image, video, or a directory of them (slideshow). Unset: none.
@@ -355,6 +355,24 @@ pub struct Wallpaper {
     pub fit: WallpaperFit,
     /// Extra mpv options for video wallpapers.
     pub video_options: String,
+    /// Where the wallpaper selector finds pictures, and videos (subfolders
+    /// included). Either directory may hold both kinds.
+    pub images: String,
+    pub videos: String,
+}
+
+impl Default for Wallpaper {
+    fn default() -> Self {
+        Self {
+            path: None,
+            outputs: HashMap::new(),
+            interval: 0,
+            fit: WallpaperFit::default(),
+            video_options: String::new(),
+            images: "~/Pictures/Wallpapers".into(),
+            videos: "~/Videos/Wallpapers".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

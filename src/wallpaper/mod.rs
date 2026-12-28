@@ -12,7 +12,13 @@
 //! slideshow that picks a random file every `interval` seconds.
 //!
 //! Stills are pre-scaled and tiled first (see `tiles.rs`).
+//!
+//! The selector (`selector/`) saves a choice per output in
+//! `$XDG_STATE_HOME/ariel/wallpaper.json`. A choice remembers what the config
+//! said for that output when it was made and only holds while the config
+//! still says that, so editing the config's wallpaper takes over again.
 
+pub mod selector;
 mod tiles;
 
 use crate::config::Config;
@@ -22,6 +28,7 @@ use iced::window::{self, Id};
 use iced::{ContentFit, Element, Length, Subscription, Task, time};
 use tiles::Prepared;
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -81,13 +88,33 @@ impl Drop for Slot {
     }
 }
 
-#[derive(Default)]
+/// A file picked in the selector for one output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Choice {
+    file: PathBuf,
+    /// What the config said for the output at the time.
+    over: Option<PathBuf>,
+}
+
 pub struct Wallpaper {
     slots: HashMap<String, Slot>,
     /// Still surface id → output.
     surfaces: HashMap<Id, String>,
     /// Outputs currently enabled, from umbriel, with their pixel size.
     outputs: Vec<(String, (u32, u32))>,
+    /// Selector choices by output.
+    choices: HashMap<String, Choice>,
+}
+
+impl Default for Wallpaper {
+    fn default() -> Self {
+        Self {
+            slots: HashMap::new(),
+            surfaces: HashMap::new(),
+            outputs: Vec::new(),
+            choices: load_choices(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +125,12 @@ pub enum Message {
         output: String,
         file: PathBuf,
         result: Result<Prepared, String>,
+    },
+    /// Chosen in the selector: show `file` on these outputs (all if `None`)
+    /// from now on.
+    Choose {
+        outputs: Option<Vec<String>>,
+        file: PathBuf,
     },
 }
 
@@ -121,7 +154,7 @@ impl Wallpaper {
         let gone: Vec<String> = self
             .slots
             .keys()
-            .filter(|o| !self.outputs.iter().any(|(n, _)| n == *o) || source(cfg, o).is_none())
+            .filter(|o| !self.outputs.iter().any(|(n, _)| n == *o) || self.source(cfg, o).is_none())
             .cloned()
             .collect();
         for output in gone {
@@ -134,7 +167,7 @@ impl Wallpaper {
         }
 
         for (output, _) in self.outputs.clone() {
-            let Some(src) = source(cfg, &output) else { continue };
+            let Some(src) = self.source(cfg, &output) else { continue };
             let slot = self.slots.entry(output.clone()).or_default();
             let changed_source = slot.source != src;
             let still_valid = slot.current.as_ref().is_some_and(|c| c.exists());
@@ -222,6 +255,15 @@ impl Wallpaper {
     pub fn update(&mut self, message: Message, cfg: &Config) -> Task<crate::app::Message> {
         match message {
             Message::Next => self.sync(cfg, true),
+            Message::Choose { outputs, file } => {
+                let outputs = outputs.unwrap_or_else(|| self.outputs.iter().map(|(n, _)| n.clone()).collect());
+                for output in outputs {
+                    let over = configured(cfg, &output);
+                    self.choices.insert(output, Choice { file: file.clone(), over });
+                }
+                save_choices(&self.choices);
+                self.sync(cfg, false)
+            }
             Message::Prepared { output, file, result } => {
                 let Some(slot) = self.slots.get_mut(&output) else { return Task::none() };
                 // A newer pick replaced this one meanwhile.
@@ -262,25 +304,37 @@ impl Wallpaper {
             .get(&id)
             .and_then(|o| self.slots.get(o))
             .and_then(|s| s.prepared.as_ref());
-        let Some((_, p)) = prepared else {
-            return iced::widget::Space::new().into();
-        };
-        Column::with_children(p.rows.iter().map(|row| {
-            let height = row.first().map_or(1, |t| t.height);
-            Row::with_children(row.iter().map(|t| {
-                image(image::Handle::from_path(&t.path))
-                    .content_fit(ContentFit::Fill)
-                    .width(Length::FillPortion(t.width as u16))
-                    .height(Length::Fill)
-                    .into()
-            }))
-            .height(Length::FillPortion(height as u16))
-            .into()
-        }))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        match prepared {
+            Some((_, p)) => tiled(p),
+            None => iced::widget::Space::new().into(),
+        }
     }
+}
+
+/// Tiles in a grid, each sized by its share of the screen so they meet
+/// exactly at any scale.
+fn tiled<'a, M: 'a>(p: &Prepared) -> Element<'a, M> {
+    Column::with_children(p.rows.iter().map(|row| {
+        let height = row.first().map_or(1, |t| t.height);
+        Row::with_children(row.iter().map(|t| {
+            image(image::Handle::from_path(&t.path))
+                .content_fit(ContentFit::Fill)
+                .width(Length::FillPortion(t.width as u16))
+                .height(Length::Fill)
+                .into()
+        }))
+        .height(Length::FillPortion(height as u16))
+        .into()
+    }))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// `ariel __cache …`: the child process that makes selector thumbnails
+/// and previews (see `tiles::child_main`).
+pub fn cache_job(args: &[String]) -> std::process::ExitCode {
+    tiles::child_main(args)
 }
 
 /// Background image for the lock screen: `current` (what the shell shows
@@ -297,6 +351,26 @@ pub fn lock_background(cfg: &Config, current: Option<PathBuf>) -> Option<PathBuf
 }
 
 impl Wallpaper {
+    /// An output's size in pixels, once umbriel has reported it.
+    pub fn output_size(&self, output: &str) -> Option<(u32, u32)> {
+        self.outputs.iter().find(|(n, _)| n == output).map(|(_, s)| *s)
+    }
+
+    /// Whether more than one output is showing a wallpaper.
+    pub fn multiple_outputs(&self) -> bool {
+        self.outputs.len() > 1
+    }
+
+    /// What `output` shows: the selector's choice while it holds, else
+    /// the config's entry.
+    fn source(&self, cfg: &Config, output: &str) -> Option<PathBuf> {
+        let configured = configured(cfg, output);
+        match self.choices.get(output) {
+            Some(c) if c.over == configured && c.file.is_file() => Some(c.file.clone()),
+            _ => configured,
+        }
+    }
+
     /// The file shown on `output` (or any output), for the lock screen.
     pub fn current(&self, output: Option<&str>) -> Option<PathBuf> {
         output
@@ -321,7 +395,7 @@ fn close_surface(slot: &mut Slot, surfaces: &mut HashMap<Id, String>) -> Task<cr
 }
 
 /// The configured wallpaper for `output`: its own entry, else the default.
-fn source(cfg: &Config, output: &str) -> Option<PathBuf> {
+fn configured(cfg: &Config, output: &str) -> Option<PathBuf> {
     let w = &cfg.wallpaper;
     let raw = w.outputs.get(output).or(w.path.as_ref())?;
     let raw = raw.trim();
@@ -335,6 +409,39 @@ fn expand_home(p: &str) -> PathBuf {
     match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(p),
+    }
+}
+
+fn choices_path() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("ariel").join("wallpaper.json")
+}
+
+fn load_choices() -> HashMap<String, Choice> {
+    let path = choices_path();
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            eprintln!("ariel: wallpaper: {}: {e}", path.display());
+            HashMap::new()
+        }),
+        Err(_) => HashMap::new(),
+    }
+}
+
+/// Written to a temporary file and renamed, so a crash never leaves half a file.
+fn save_choices(choices: &HashMap<String, Choice>) {
+    let path = choices_path();
+    let result = (|| {
+        std::fs::create_dir_all(path.parent().unwrap_or(Path::new("/")))?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(choices)?)?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if let Err(e) = result {
+        eprintln!("ariel: wallpaper: saving {}: {e}", path.display());
     }
 }
 
@@ -376,10 +483,20 @@ fn random(n: usize) -> usize {
 }
 
 fn spawn_mpv(output: &str, file: &Path, extra: &str) -> std::io::Result<Child> {
+    mpvpaper(output, file, extra, None)
+}
+
+/// mpvpaper on `output`, on the background layer, or on `layer` (the
+/// selector's preview, which doesn't auto-pause: it's under a mostly
+/// transparent overlay that might count as covering it).
+fn mpvpaper(output: &str, file: &Path, extra: &str, layer: Option<&str>) -> std::io::Result<Child> {
     let options = format!("no-audio loop-file=inf panscan=1.0 hwdec=auto-safe {extra}");
     let mut cmd = Command::new("mpvpaper");
-    cmd.arg("--auto-pause")
-        .arg("-o")
+    match layer {
+        Some(layer) => cmd.arg("--layer").arg(layer),
+        None => cmd.arg("--auto-pause"),
+    };
+    cmd.arg("-o")
         .arg(options.trim())
         .arg(output)
         .arg(file)

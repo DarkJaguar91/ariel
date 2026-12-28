@@ -5,7 +5,7 @@ use crate::config::{self, Config};
 use crate::ipc::{self, Command};
 use crate::control_center::{self, ControlCenter};
 use crate::launcher::{self, Launcher};
-use crate::wallpaper::{self, Wallpaper};
+use crate::wallpaper::{self, Wallpaper, selector::{self as wallpaper_selector, Selector}};
 use crate::idle;
 use crate::osd::{self, Osd};
 use crate::services::{brightness, mpris, sound as sound_service};
@@ -36,6 +36,7 @@ pub struct App {
     pub launcher_button: launcher_button::LauncherButton,
     launcher: Launcher,
     wallpaper: Wallpaper,
+    wallpaper_selector: Selector,
     idle: idle::Idle,
 }
 
@@ -60,6 +61,7 @@ pub enum Message {
     LauncherButton(launcher_button::Message),
     Launcher(launcher::Message),
     Wallpaper(wallpaper::Message),
+    WallpaperSelector(wallpaper_selector::Message),
     Idle(idle::Message),
 }
 
@@ -82,6 +84,7 @@ impl App {
             launcher_button: launcher_button::LauncherButton,
             launcher: Launcher::default(),
             wallpaper: Wallpaper::default(),
+            wallpaper_selector: Selector::default(),
             idle: idle::Idle::default(),
         };
         (app, Task::none())
@@ -103,6 +106,7 @@ impl App {
             self.control_center.subscription().map(Message::ControlCenter),
             self.launcher.subscription().map(Message::Launcher),
             self.wallpaper.subscription(&self.config).map(Message::Wallpaper),
+            self.wallpaper_selector.subscription().map(Message::WallpaperSelector),
             self.idle.subscription(&self.config).map(Message::Idle),
         ];
         // Only run the backends for widgets that are actually in the bar.
@@ -146,7 +150,11 @@ impl App {
                 self.osd.closed(id);
                 self.wallpaper.closed(id);
                 self.idle.closed(id);
-                Task::batch([self.control_center.closed(id), self.launcher.closed(id)])
+                Task::batch([
+                    self.control_center.closed(id),
+                    self.launcher.closed(id),
+                    self.wallpaper_selector.closed(id),
+                ])
             }
             Message::Clock(msg) => {
                 self.clock.update(msg);
@@ -210,6 +218,16 @@ impl App {
                 self.update(Message::Launcher(launcher::Message::Toggle))
             }
             Message::Wallpaper(msg) => self.wallpaper.update(msg, &self.config),
+            Message::WallpaperSelector(msg) => {
+                let output = self.workspaces.focused_output();
+                let opening = wallpaper_selector::Opening {
+                    output,
+                    size: output.and_then(|o| self.wallpaper.output_size(o)),
+                    current: self.wallpaper.current(output),
+                    multiple_outputs: self.wallpaper.multiple_outputs(),
+                };
+                self.wallpaper_selector.update(msg, &self.config, opening)
+            }
             Message::Idle(msg) => {
                 let outputs: Vec<String> = self.bars.values().cloned().collect();
                 let wallpaper = self.wallpaper.current(self.workspaces.focused_output());
@@ -249,6 +267,9 @@ impl App {
             Command::Launcher => return self.update(Message::Launcher(launcher::Message::Toggle)),
             Command::Lock => return self.update(Message::Idle(idle::Message::Lock)),
             Command::WallpaperNext => return self.wallpaper.update(wallpaper::Message::Next, &self.config),
+            Command::WallpaperSelector => {
+                return self.update(Message::WallpaperSelector(wallpaper_selector::Message::Toggle));
+            }
             Command::MediaToggle => return self.media(mpris::Action::PlayPause),
             Command::MediaNext => return self.media(mpris::Action::Next),
             Command::MediaPrevious => return self.media(mpris::Action::Previous),
@@ -349,6 +370,12 @@ impl App {
         }
         if self.wallpaper.owns(id) {
             return self.wallpaper.view(id);
+        }
+        if self.wallpaper_selector.background() == Some(id) {
+            return self.wallpaper_selector.background_view().map(Message::WallpaperSelector);
+        }
+        if self.wallpaper_selector.window() == Some(id) {
+            return self.wallpaper_selector.view(&self.config).map(Message::WallpaperSelector);
         }
         if self.launcher.backdrop() == Some(id) {
             return crate::backdrop::view(Message::Launcher(launcher::Message::Dismiss));

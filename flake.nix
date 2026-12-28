@@ -23,6 +23,13 @@
         pkgs.libpulseaudio
         pkgs.linux-pam
       ];
+
+      # Run as child processes: video wallpapers, and video still frames
+      # (lock screen, wallpaper selector).
+      runtimePrograms = pkgs: [
+        pkgs.mpvpaper
+        pkgs.mpv
+      ];
     in
     {
       packages = forAll (pkgs: {
@@ -35,10 +42,14 @@
           nativeBuildInputs = [
             pkgs.pkg-config
             pkgs.rustPlatform.bindgenHook
+            pkgs.makeWrapper
           ];
           buildInputs = runtimeLibs pkgs ++ linkedLibs pkgs;
+          # Programs ariel runs. A systemd user service's PATH has none of
+          # them, so the package brings its own (after the user's, if any).
           postFixup = ''
             patchelf --add-rpath ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)} $out/bin/ariel
+            wrapProgram $out/bin/ariel --suffix PATH : ${pkgs.lib.makeBinPath (runtimePrograms pkgs)}
           '';
           meta = {
             mainProgram = "ariel";
