@@ -16,7 +16,7 @@ spacing = 12            # space between widgets in a section
 # they're in the bar.
 left = ["launcher", "workspaces"]
 center = ["clock"]
-right = ["performance", "network", "bluetooth", "sound", "battery", "control-center"]
+right = ["recording", "performance", "network", "bluetooth", "sound", "battery", "control-center"]
 
 [colors]                # "#rrggbb" or "#rrggbbaa"
 background = "#1a1b26eb"
@@ -99,6 +99,20 @@ videos = "~/Videos/Wallpapers"
 # [wallpaper.outputs]   # per-output overrides
 # "DP-3" = "~/Pictures/Wallpapers/other.jpg"
 # `ariel msg wallpaper-next` picks the next slideshow file now.
+
+# `ariel msg screenshot window|region|screen` shows the shot with Copy and
+# Save (Enter saves, Esc discards, c or Ctrl+C copies).
+[screenshot]
+path = "~/Pictures/Screenshots/screenshot_%Y%m%d_%H%M%S.png"   # strftime markers
+
+# `ariel msg record window|region|screen` starts recording (wf-recorder);
+# the same command again stops and saves it. The `recording` bar widget
+# shows while it runs (click to stop).
+[recording]
+path = "~/Videos/Recordings/recording_%Y%m%d_%H%M%S.mp4"
+audio = false           # also record the default microphone
+codec = ""              # wf-recorder -c; e.g. "h264_vaapi" for GPU encoding
+options = ""            # more wf-recorder arguments
 
 [idle]                  # seconds of inactivity; 0 turns a step off.
                         # Video players and other idle inhibitors hold these back.

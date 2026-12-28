@@ -10,10 +10,18 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
+use crate::capture::Mode;
 use crate::control_center::Tab;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    /// `screenshot <window|region|screen>`: capture, then review.
+    Screenshot(Mode),
+    /// `record <window|region|screen>`: start recording, or stop the one
+    /// running (any mode, or none).
+    Record(Option<Mode>),
+    /// Internal: the `ariel __screenshot` child has the capture ready here.
+    ScreenshotReady(PathBuf),
     /// `control-center [tab]`: toggle, or open on / switch to a tab.
     OpenControlCenter(Tab),
     VolumeUp,
@@ -52,6 +60,19 @@ impl FromStr for Command {
 
     fn from_str(s: &str) -> Result<Self, String> {
         let s = s.trim();
+        let mode = |m: &str| Mode::from_name(m.trim()).ok_or_else(|| format!("unknown mode {:?} (window, region or screen)", m.trim()));
+        if let Some(m) = s.strip_prefix("screenshot ") {
+            return mode(m).map(Command::Screenshot);
+        }
+        if s == "record" {
+            return Ok(Command::Record(None));
+        }
+        if let Some(m) = s.strip_prefix("record ") {
+            return mode(m).map(|m| Command::Record(Some(m)));
+        }
+        if let Some(dir) = s.strip_prefix("screenshot-ready ") {
+            return Ok(Command::ScreenshotReady(PathBuf::from(dir)));
+        }
         if let Some(tab) = s.strip_prefix("control-center ") {
             return Tab::from_name(tab.trim())
                 .map(Command::OpenControlCenter)
@@ -60,7 +81,7 @@ impl FromStr for Command {
         COMMANDS
             .iter()
             .find(|(name, _)| *name == s)
-            .map(|(_, cmd)| *cmd)
+            .map(|(_, cmd)| cmd.clone())
             .ok_or_else(|| format!("unknown command {s:?}"))
     }
 }
@@ -80,6 +101,8 @@ pub fn client(args: &[String]) -> ExitCode {
             eprintln!("  {name}");
         }
         eprintln!("  control-center <overview|wifi|bluetooth|sound|performance|battery>");
+        eprintln!("  screenshot <window|region|screen>");
+        eprintln!("  record [window|region|screen]   (again to stop)");
         return ExitCode::FAILURE;
     };
     match send(&args.join(" ")) {
@@ -92,8 +115,12 @@ pub fn client(args: &[String]) -> ExitCode {
 }
 
 fn send(cmd: &str) -> Result<(), String> {
-    let path = socket_path();
-    let mut stream = UnixStream::connect(&path).map_err(|e| format!("{}: {e} (is ariel running?)", path.display()))?;
+    send_to(&socket_path(), cmd)
+}
+
+/// Send one command to the shell listening on `path`.
+pub fn send_to(path: &std::path::Path, cmd: &str) -> Result<(), String> {
+    let mut stream = UnixStream::connect(path).map_err(|e| format!("{}: {e} (is ariel running?)", path.display()))?;
     writeln!(stream, "{cmd}").map_err(|e| e.to_string())?;
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply).map_err(|e| e.to_string())?;
@@ -114,5 +141,10 @@ mod tests {
         assert!("volume".parse::<Command>().is_err());
         assert_eq!("control-center battery".parse(), Ok(Command::OpenControlCenter(Tab::Battery)));
         assert!("control-center nope".parse::<Command>().is_err());
+        assert_eq!("screenshot region".parse(), Ok(Command::Screenshot(Mode::Region)));
+        assert!("screenshot".parse::<Command>().is_err());
+        assert_eq!("record".parse(), Ok(Command::Record(None)));
+        assert_eq!("record window".parse(), Ok(Command::Record(Some(Mode::Window))));
+        assert_eq!("screenshot-ready /a b".parse(), Ok(Command::ScreenshotReady(PathBuf::from("/a b"))));
     }
 }

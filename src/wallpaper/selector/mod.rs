@@ -21,7 +21,8 @@
 
 mod fan;
 
-use super::{Kind, expand_home, kind, tiled, tiles};
+use super::{Kind, kind, tiled, tiles};
+use crate::config::expand_home;
 use super::tiles::Prepared;
 use crate::app;
 use crate::config::{Config, WallpaperFit};

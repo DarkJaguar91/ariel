@@ -1,6 +1,7 @@
 //! Top-level state: owns the config, the widgets and one bar surface per output.
 
 use crate::bar;
+use crate::capture::{recording::{self, Recorder}, screenshot::{self, Screenshot}};
 use crate::config::{self, Config};
 use crate::ipc::{self, Command};
 use crate::control_center::{self, ControlCenter};
@@ -11,7 +12,7 @@ use crate::osd::{self, Osd};
 use crate::services::{brightness, mpris, sound as sound_service};
 use crate::services::umbriel;
 use crate::theme;
-use crate::widgets::{Kind, battery, bluetooth, clock, control_center as cc_button, launcher_button, network, performance, sound, workspaces};
+use crate::widgets::{Kind, battery, bluetooth, clock, control_center as cc_button, launcher_button, network, performance, recording as recording_widget, sound, workspaces};
 use iced::window::Id;
 use iced::{Element, Subscription, Task, Theme, window};
 use iced_layershell::to_layer_message;
@@ -37,6 +38,9 @@ pub struct App {
     launcher: Launcher,
     wallpaper: Wallpaper,
     wallpaper_selector: Selector,
+    screenshot: Screenshot,
+    pub recorder: Recorder,
+    pub recording: recording_widget::RecordingWidget,
     idle: idle::Idle,
 }
 
@@ -62,6 +66,11 @@ pub enum Message {
     Launcher(launcher::Message),
     Wallpaper(wallpaper::Message),
     WallpaperSelector(wallpaper_selector::Message),
+    Screenshot(screenshot::Message),
+    Recorder(recording::Message),
+    Recording(recording_widget::Message),
+    /// Show a short message in the OSD.
+    Notice(osd::Content),
     Idle(idle::Message),
 }
 
@@ -85,6 +94,9 @@ impl App {
             launcher: Launcher::default(),
             wallpaper: Wallpaper::default(),
             wallpaper_selector: Selector::default(),
+            screenshot: Screenshot::default(),
+            recorder: Recorder::default(),
+            recording: recording_widget::RecordingWidget,
             idle: idle::Idle::default(),
         };
         (app, Task::none())
@@ -107,6 +119,7 @@ impl App {
             self.launcher.subscription().map(Message::Launcher),
             self.wallpaper.subscription(&self.config).map(Message::Wallpaper),
             self.wallpaper_selector.subscription().map(Message::WallpaperSelector),
+            self.screenshot.subscription().map(Message::Screenshot),
             self.idle.subscription(&self.config).map(Message::Idle),
         ];
         // Only run the backends for widgets that are actually in the bar.
@@ -116,6 +129,10 @@ impl App {
         let uses = |kind: Kind| bar.uses(kind) || (panel && matches!(kind, Kind::Network | Kind::Bluetooth));
         let wanted = [
             (Kind::Clock, self.clock.subscription().map(Message::Clock)),
+            (
+                Kind::Recording,
+                self.recording.subscription(self.recorder.since().is_some()).map(Message::Recording),
+            ),
             (Kind::Battery, self.battery.subscription().map(Message::Battery)),
             (Kind::Network, self.network.subscription().map(Message::Network)),
             (Kind::Bluetooth, self.bluetooth.subscription().map(Message::Bluetooth)),
@@ -148,6 +165,7 @@ impl App {
             Message::WindowClosed(id) => {
                 self.bars.remove(&id);
                 self.osd.closed(id);
+                self.screenshot.closed(id);
                 self.wallpaper.closed(id);
                 self.idle.closed(id);
                 Task::batch([
@@ -218,6 +236,14 @@ impl App {
                 self.update(Message::Launcher(launcher::Message::Toggle))
             }
             Message::Wallpaper(msg) => self.wallpaper.update(msg, &self.config),
+            Message::Screenshot(msg) => self.screenshot.update(msg, &self.config),
+            Message::Recorder(msg) => self.recorder.update(msg, &self.config),
+            Message::Recording(recording_widget::Message::Stop) => self.command(Command::Record(None)),
+            Message::Recording(recording_widget::Message::Tick) => Task::none(),
+            Message::Notice(content) => {
+                let output = self.workspaces.focused_output();
+                self.osd.show(content, output, &self.config)
+            }
             Message::WallpaperSelector(msg) => {
                 let output = self.workspaces.focused_output();
                 let opening = wallpaper_selector::Opening {
@@ -267,6 +293,18 @@ impl App {
             Command::Launcher => return self.update(Message::Launcher(launcher::Message::Toggle)),
             Command::Lock => return self.update(Message::Idle(idle::Message::Lock)),
             Command::WallpaperNext => return self.wallpaper.update(wallpaper::Message::Next, &self.config),
+            Command::Screenshot(mode) => {
+                let output = self.workspaces.focused_output();
+                return self.screenshot.take(mode, output);
+            }
+            Command::ScreenshotReady(dir) => {
+                let output = self.workspaces.focused_output();
+                return self.screenshot.ready(dir, output);
+            }
+            Command::Record(mode) => {
+                let output = self.workspaces.focused_output();
+                return self.recorder.toggle(mode, &self.config, output);
+            }
             Command::WallpaperSelector => {
                 return self.update(Message::WallpaperSelector(wallpaper_selector::Message::Toggle));
             }
@@ -370,6 +408,9 @@ impl App {
         }
         if self.wallpaper.owns(id) {
             return self.wallpaper.view(id);
+        }
+        if self.screenshot.window() == Some(id) {
+            return self.screenshot.view(&self.config).map(Message::Screenshot);
         }
         if self.wallpaper_selector.background() == Some(id) {
             return self.wallpaper_selector.background_view().map(Message::WallpaperSelector);

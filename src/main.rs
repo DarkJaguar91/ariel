@@ -1,6 +1,7 @@
 mod app;
 mod backdrop;
 mod bar;
+mod capture;
 mod config;
 mod control_center;
 mod format;
@@ -25,6 +26,7 @@ fn main() -> std::process::ExitCode {
         Some("msg") => return ipc::client(&args[1..]),
         Some("lock") => return lock::run(&args[1..]),
         Some("__cache") => return wallpaper::cache_job(&args[1..]),
+        Some("__screenshot") => return capture::screenshot::child_main(&args[1..]),
         _ => {}
     }
     match run() {

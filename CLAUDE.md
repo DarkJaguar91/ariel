@@ -31,6 +31,7 @@ src/
 ├── launcher/          app launcher (mod.rs) + launch history/frecency (history.rs)
 ├── wallpaper/         per-output wallpaper: stills drawn by ariel (tiles.rs pre-scales + tiles ≤2048 px), videos via mpvpaper
 │   └── selector/      full-screen picker: cards fanned like a hand (fan.rs, custom widget), live preview behind; choices in ~/.local/state/ariel/wallpaper.json
+├── capture/           screenshots (umbriel captures → `ariel __screenshot` child → review overlay: Copy/Save) and recording (wf-recorder; slurp for areas)
 ├── lock/              `ariel lock`: separate ext-session-lock process (iced_sessionlock) + PAM (auth.rs)
 ├── idle/              dim → lock → screen off → suspend; lock before sleep / on lock-session
 ├── ipc/               `ariel msg <cmd>` client + socket server ($XDG_RUNTIME_DIR/ariel-$WAYLAND_DISPLAY.sock)
@@ -66,6 +67,7 @@ src/
     ├── mod.rs         Kind enum (widget names used in config)
     ├── clock.rs, workspaces.rs
     ├── battery.rs, sound.rs, network.rs, bluetooth.rs, performance.rs
+    ├── recording.rs   red dot + timer while recording (hidden otherwise), click stops
     └── control_center.rs  bar button; the panel is in src/control_center/
 ```
 
@@ -102,7 +104,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Protocols umbriel supports that ariel will need: wlr-layer-shell, ext-session-lock-v1, wlr-screencopy, ext-image-copy-capture, wlr/ext data-control (clipboard), ext-workspace, foreign-toplevel, umbriel-screen-capture-v1. It also has an audio-spectrum input (64 bands) that Noctalia feeds.
 
 ## Commands (`ariel msg`)
-- Also `launcher`, `lock`, `wallpaper-next`, `wallpaper-selector`. `ariel lock` (no `msg`) runs the locker directly.
+- Also `launcher`, `lock`, `wallpaper-next`, `wallpaper-selector`, `screenshot window|region|screen`, `record [window|region|screen]` (again, with or without a mode, stops). Internal: `screenshot-ready <dir>` (sent by the `__screenshot` child). `ariel lock` (no `msg`) runs the locker directly.
 - `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `control-center [overview|wifi|bluetooth|sound|performance|battery]`, `media-toggle`, `media-next`, `media-previous`. The volume/brightness names match `noctalia msg …`; Noctalia's media ones are `media toggle` etc. (with a space). Swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
 - Any sink volume/mute change shows the OSD (unless the control center is open), from keys, the bar or another app. Brightness only shows when changed through ariel, because sysfs brightness writes don't notify.
 - The sound service always runs now (not only with the sound widget), since keys and the OSD need it.
@@ -135,6 +137,8 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Selector video previews: mpvpaper `--layer top`, above an opaque ariel surface on the top layer (the still preview, created first; umbriel stacks later surfaces above earlier ones within a layer), below the transparent card overlay. Making the overlay transparent once umbriel reported mpvpaper's surface `mapped` still flashed the windows: mapped ≠ a real frame yet. Checked with a red kitty window in a nested umbriel and bursts of `grim -t ppm` frames.
 - Fan stacking order is a stable sort of last frame's order (`fan::restack`). Any fixed tie-break made a neighbour pop over the other when the hand came to rest in one of the two directions.
 - Don't `pkill`/`pgrep -f target/release/ariel` while testing: the owner may be running that binary (`ariel-dev` unit). Copy it to the scratchpad and match that path.
+- Screenshots: umbriel's `screenshot-*` actions take a `pipe` shell command that gets the PNG on stdin (and skip umbriel's own save/clipboard). ariel passes `'<current_exe>' __screenshot '<dir>' '<socket>'`; the child stores `shot.png`, cuts ≤1024 px PNG tiles, then sends `screenshot-ready`. Dirs live in `~/.cache/ariel/screenshots/`; each new shot clears the others. Copy is `wl-copy --type image/png`.
+- Recording: wf-recorder gets `-y -f <file>` plus `-o <output>` or `-g "x,y WxH"` (window: umbriel `focused-window` x/y/w/h, layout coordinates; region: slurp's output). Stop = SIGINT (PDEATHSIG is SIGINT too, so the file is finished if ariel dies). Its stderr goes to `~/.cache/ariel/wf-recorder.log` (a pipe nobody reads would block it). It only grabs frames on damage, so an idle screen gives a low frame rate.
 - Image files are decoded by content (`ImageReader::with_guessed_format`): `wallhaven-ex.png` is really a JPEG.
 - Testing overlays safely: run a nested `umbriel -c <empty.toml>` (it prints its `WAYLAND_DISPLAY`), `umbriel output-create TEST 1920x1200` with `UMBRIEL_SOCKET` pointing at the nested socket, start the dev ariel there (`LD_LIBRARY_PATH` from the dev shell), screenshot with `grim -o TEST` (`nix build nixpkgs#grim`). `wlrctl keyboard type l` sends letters (not arrows).
 - Verify live behaviour with `umbriel layers --json` (filter on `namespace == "ariel-bar"` and the process's `pid`).
@@ -161,13 +165,14 @@ Done:
 Next:
 6. Notifications: own `org.freedesktop.Notifications` server (`src/notifications/`)
 8. Clipboard history picker (data-control)
-11. Screenshots and recording (screencopy/portal, or wrap grim/slurp + wf-recorder/gpu-screen-recorder)
+11. ✅ Screenshots (window/region/screen → review overlay with Copy/Save) and recording (window/region/screen, toggle), `[screenshot]` / `[recording]` config
 12. Package into the NixOS flake (`~/.config/NixOS`) as an input + a systemd user service on `umbriel-session.target`, then retire Noctalia
 
 Ideas: follow umbriel's `theme` event for colours. Popups via iced_layershell `NewPopUp`.
 
 ## Unverified so far
 - Lock screen: confirmed by the owner (look, video-still background appearing with the widgets, unlocking). Idle timeouts set but not yet observed end to end; suspend and lock-before-sleep haven't run for real (the inhibitor is taken).
+- Screenshots/recording, checked in a nested umbriel: window and screen shots, the review overlay layout, `c` copies (clipboard offers image/png), clicking Save writes the file, recording screen and window (files play), the bar timer. Not checked: region modes (umbriel's selector and slurp need a real drag), Enter/Esc keys on the overlay, audio, a VAAPI codec, anything on the real screen.
 - Wallpaper selector: checked in a nested umbriel on a 1920×1200 virtual output: layout, thumbnails (cold and cached), preview, click-to-select, click-to-apply, scroll, `h`/`l`/Space (wlrctl can't send arrows/Enter/Esc), the saved choice reopening selected, memory. Not seen on the real laptop screen (scale 1.33) yet; arrows/Enter/Esc/Shift+Enter, Home/End, applying a video, and multiple outputs haven't been pressed for real.
 - Wallpaper: still (tiled) checked on a virtual output; video starts mpvpaper and dies with ariel. Slideshow rotation and per-output overrides haven't been watched.
 - Launcher: confirmed working by the owner (`Mod` opens it).

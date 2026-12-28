@@ -1,4 +1,4 @@
-//! On-screen display for volume and brightness: a small overlay surface on
+//! On-screen display for volume, brightness and short notices: a small overlay surface on
 //! the focused output that closes itself after `osd.timeout` ms. The surface
 //! only exists while it's visible.
 
@@ -21,6 +21,8 @@ const BRIGHTNESS: &[&str] = &["\u{f00de}", "\u{f00df}", "\u{f00e0}"];
 pub enum Content {
     Volume { percent: u32, muted: bool },
     Brightness { percent: u8 },
+    /// A one-line message: "Screenshot saved", "Recording failed"…
+    Notice { icon: &'static str, text: &'static str },
 }
 
 #[derive(Default)]
@@ -88,12 +90,31 @@ impl Osd {
         let Some(content) = self.content else {
             return row![].into();
         };
+        if let Content::Notice { icon, text: message } = content {
+            let c = cfg.colors.clone();
+            let size = cfg.font.size * 1.6;
+            let bg = c.background;
+            return container(
+                row![text(icon).font(cfg.font()).size(size).color(c.accent), theme::label(message, cfg)]
+                    .spacing(14)
+                    .align_y(Alignment::Center),
+            )
+            .padding([0, 20])
+            .center(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg)),
+                border: Border::default().rounded(14),
+                ..container::Style::default()
+            })
+            .into();
+        }
         let (icon, value, dim) = match content {
             Content::Volume { muted: true, percent } => (MUTED, percent as f32, true),
             Content::Volume { percent, .. } => (crate::format::level_icon(VOLUME, f64::from(percent)), percent as f32, false),
             Content::Brightness { percent } => {
                 (crate::format::level_icon(BRIGHTNESS, f64::from(percent)), f32::from(percent), false)
             }
+            Content::Notice { .. } => unreachable!("drawn above"),
         };
         let c = cfg.colors.clone();
         let fill = if dim { c.muted } else { c.accent };

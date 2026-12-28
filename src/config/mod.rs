@@ -29,6 +29,8 @@ pub struct Config {
     pub control_center: ControlCenter,
     pub launcher: Launcher,
     pub wallpaper: Wallpaper,
+    pub screenshot: Screenshot,
+    pub recording: Recording,
     pub idle: Idle,
     pub lock: Lock,
 }
@@ -57,6 +59,7 @@ impl Default for Bar {
             left: vec![Kind::Launcher, Kind::Workspaces],
             center: vec![Kind::Clock],
             right: vec![
+                Kind::Recording,
                 Kind::Performance,
                 Kind::Network,
                 Kind::Bluetooth,
@@ -375,6 +378,46 @@ impl Default for Wallpaper {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Screenshot {
+    /// Where Save puts a screenshot: `~/` and strftime markers allowed;
+    /// a number is added rather than overwrite.
+    pub path: String,
+}
+
+impl Default for Screenshot {
+    fn default() -> Self {
+        Self {
+            path: "~/Pictures/Screenshots/screenshot_%Y%m%d_%H%M%S.png".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Recording {
+    /// Like `screenshot.path`; the extension picks the container.
+    pub path: String,
+    /// Record the default audio input too.
+    pub audio: bool,
+    /// wf-recorder codec (`-c`), e.g. "h264_vaapi"; empty uses its default.
+    pub codec: String,
+    /// More wf-recorder arguments, split on spaces.
+    pub options: String,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self {
+            path: "~/Videos/Recordings/recording_%Y%m%d_%H%M%S.mp4".into(),
+            audio: false,
+            codec: String::new(),
+            options: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WallpaperFit {
@@ -431,6 +474,35 @@ fn intern(name: &str) -> &'static str {
     names
         .entry(name.to_owned())
         .or_insert_with(|| Box::leak(name.to_owned().into_boxed_str()))
+}
+
+/// `~/rest` → `$HOME/rest`; anything else as is.
+pub fn expand_home(p: &str) -> PathBuf {
+    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(p),
+    }
+}
+
+/// A file path from a pattern with `~/` and strftime markers (an invalid
+/// marker is left out rather than panic), made unique by adding `_1`,
+/// `_2`… before the extension if the file exists.
+pub fn timestamped_path(pattern: &str) -> PathBuf {
+    use std::fmt::Write;
+    let mut name = String::new();
+    if write!(name, "{}", chrono::Local::now().format(pattern.trim())).is_err() {
+        name = pattern.trim().replace('%', "");
+    }
+    let path = expand_home(&name);
+    if !path.exists() {
+        return path;
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (1..)
+        .map(|n| path.with_file_name(format!("{stem}_{n}{ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or(path)
 }
 
 /// `$XDG_CONFIG_HOME/ariel/config.toml`, else `~/.config/ariel/config.toml`.

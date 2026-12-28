@@ -24,11 +24,15 @@
         pkgs.linux-pam
       ];
 
-      # Run as child processes: video wallpapers, and video still frames
-      # (lock screen, wallpaper selector).
+      # Run as child processes: video wallpapers and their still frames
+      # (lock screen, wallpaper selector); recording (wf-recorder, slurp
+      # to pick an area); copying screenshots (wl-copy).
       runtimePrograms = pkgs: [
         pkgs.mpvpaper
         pkgs.mpv
+        pkgs.wf-recorder
+        pkgs.slurp
+        pkgs.wl-clipboard
       ];
     in
     {

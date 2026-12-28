@@ -11,6 +11,7 @@ pub mod control_center;
 pub mod launcher_button;
 pub mod network;
 pub mod performance;
+pub mod recording;
 pub mod sound;
 pub mod workspaces;
 
@@ -30,4 +31,6 @@ pub enum Kind {
     #[serde(rename = "control-center")]
     ControlCenter,
     Launcher,
+    /// Only shows while recording.
+    Recording,
 }

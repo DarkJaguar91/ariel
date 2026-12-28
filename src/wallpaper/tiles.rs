@@ -348,6 +348,30 @@ fn save_jpeg(img: &image::RgbImage, path: &Path, quality: u8) -> Result<(), Stri
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// A screenshot cut into PNG tiles of at most `PREVIEW_TILE` px in `dir`,
+/// for the review overlay to draw at full size (lossless, so text stays
+/// sharp). Blocking; run by the `ariel __screenshot` child.
+pub fn cut_screenshot(src: &Path, dir: &Path) -> Result<Prepared, String> {
+    let img = open(src)?.to_rgba8();
+    let prepared = screenshot_tiles(dir, img.width(), img.height());
+    let mut y = 0;
+    for row in &prepared.rows {
+        let mut x = 0;
+        for tile in row {
+            let part = img.view(x, y, tile.width, tile.height).to_image();
+            save_fast(&part, &tile.path).map_err(|e| format!("{}: {e}", tile.path.display()))?;
+            x += tile.width;
+        }
+        y += row.first().map_or(0, |t| t.height);
+    }
+    Ok(prepared)
+}
+
+/// Where [`cut_screenshot`] put the tiles of a `width`×`height` image.
+pub fn screenshot_tiles(dir: &Path, width: u32, height: u32) -> Prepared {
+    layout(dir, width, height, PREVIEW_TILE, "png")
+}
+
 /// Decode by content, not extension: some downloads are JPEGs named
 /// `.png`.
 fn open(path: &Path) -> Result<DynamicImage, String> {

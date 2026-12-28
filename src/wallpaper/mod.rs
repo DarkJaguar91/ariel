@@ -19,9 +19,9 @@
 //! still says that, so editing the config's wallpaper takes over again.
 
 pub mod selector;
-mod tiles;
+pub mod tiles;
 
-use crate::config::Config;
+use crate::config::{Config, expand_home};
 use crate::services::umbriel;
 use iced::widget::{Column, Row, image};
 use iced::window::{self, Id};
@@ -313,7 +313,7 @@ impl Wallpaper {
 
 /// Tiles in a grid, each sized by its share of the screen so they meet
 /// exactly at any scale.
-fn tiled<'a, M: 'a>(p: &Prepared) -> Element<'a, M> {
+pub fn tiled<'a, M: 'a>(p: &Prepared) -> Element<'a, M> {
     Column::with_children(p.rows.iter().map(|row| {
         let height = row.first().map_or(1, |t| t.height);
         Row::with_children(row.iter().map(|t| {
@@ -405,12 +405,6 @@ fn configured(cfg: &Config, output: &str) -> Option<PathBuf> {
     Some(expand_home(raw))
 }
 
-fn expand_home(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => PathBuf::from(p),
-    }
-}
 
 fn choices_path() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")

@@ -91,5 +91,6 @@ fn widget<'a>(app: &'a App, kind: Kind, output: &str) -> Option<Element<'a, Mess
         Kind::Performance => app.performance.view(cfg).map(|e| e.map(Message::Performance)),
         Kind::ControlCenter => Some(app.control_center_button.view(cfg).map(Message::ControlCenterButton)),
         Kind::Launcher => Some(app.launcher_button.view(cfg).map(Message::LauncherButton)),
+        Kind::Recording => app.recording.view(app.recorder.since(), cfg).map(|e| e.map(Message::Recording)),
     }
 }
