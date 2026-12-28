@@ -35,7 +35,19 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// Async workers for iced's tokio runtime. Its default is one per CPU (32 on
+/// this laptop), but the shell's async work is a few sockets, D-Bus
+/// connections and timers; heavy or blocking work goes to
+/// `spawn_blocking` threads, which come and go.
+const WORKER_THREADS: &str = "2";
+
 fn run() -> Result<(), iced_layershell::Error> {
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        // SAFETY: still single-threaded here; nothing else reads the
+        // environment concurrently. tokio reads this when iced builds the
+        // runtime.
+        unsafe { std::env::set_var("TOKIO_WORKER_THREADS", WORKER_THREADS) };
+    }
     let (config, error) = match config::load() {
         Ok(cfg) => (cfg, None),
         Err(e) => {

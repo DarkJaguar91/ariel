@@ -122,7 +122,8 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - `sound.rs` refreshes are coalesced: a change during a re-read sets `again` and one more runs after. Parts carry a generation number so a stale refresh's callbacks are dropped. `Target::DefaultOutput` is resolved by the worker, so keys and the bar act on whatever is default at that moment.
 - `sound.rs`: libpulse callbacks run on libpulse's own thread. They only send a `Cmd` to the worker thread, which does all context calls under `mainloop.lock()`. Keep it that way; don't share state with the callbacks.
 - zbus 6 deprecates the `zvariant::Owned*` re-exports; use `zbus::OwnedObjectPath` / `zbus::OwnedVariant`.
-- The release build runs ~50 threads (wgpu + tokio's multi-thread runtime); worth trimming eventually.
+- iced builds a tokio runtime with one worker per CPU (34 threads on this 32-thread laptop). `main` sets `TOKIO_WORKER_THREADS=2` unless already set: 55 → 25 threads. The rest: mesa GL driver queues (`ariel:gl/sh/cs/disk$`…), pulse, idle, inotify, clipboard, zbus.
+- Measured (release, settled, still wallpaper): ariel 25 threads / 103 MB RSS / 23 MB anon; Noctalia 44 / 185 / 53. mpvpaper (video wallpaper) is ~210 MB either way.
 - **`winit-core` is pinned to `=0.31.0-beta.2`** in Cargo.toml. iced_exdevtools 0.19.1 (pulled in by iced_layershell) doesn't compile against beta.5. Remove the pin when iced_layershell bumps.
 - iced wants `&'static str` font names. `config::intern` leaks each distinct family name once.
 - An invalid strftime string panics in chrono's `to_string`, so the clock formats with `write!` and falls back to an error string.
@@ -148,7 +149,6 @@ Done:
 6. ✅ Launcher, wallpapers (still + video), lock screen + idle (dim, lock, screen off, suspend, lock before sleep)
 
 Next:
-- Thread/memory sweep (tokio runtime size, etc.) before switching over from Noctalia
 6. Notifications: own `org.freedesktop.Notifications` server (`src/notifications/`)
 8. Clipboard history picker (data-control)
 11. Screenshots and recording (screencopy/portal, or wrap grim/slurp + wf-recorder/gpu-screen-recorder)
