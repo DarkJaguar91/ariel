@@ -157,9 +157,9 @@ Next:
 Ideas: follow umbriel's `theme` event for colours. Popups via iced_layershell `NewPopUp`.
 
 ## Unverified so far
-- Lock screen: locking, unlocking with the real password (by the owner), fail-secure on locker crash, and PAM rejecting a wrong password are verified. The video-still background is cached on video start; not yet seen on the lock screen itself (screenshots are blocked while locked). Suspend and lock-before-sleep haven't run for real (inhibitor is taken).
+- Lock screen: confirmed by the owner (look, video-still background appearing with the widgets, unlocking). Idle timeouts set but not yet observed end to end; suspend and lock-before-sleep haven't run for real (the inhibitor is taken).
 - Wallpaper: still (tiled) checked on a virtual output; video starts mpvpaper and dies with ariel. Slideshow rotation and per-output overrides haven't been watched.
-- Launcher: launching itself goes through umbriel `spawn` (verified with `true`); not clicked in the UI.
+- Launcher: confirmed working by the owner (`Mod` opens it).
 - Wi-Fi tab: list, scan and the connected network's buttons are checked. Connecting, the password prompt, disconnect and forget haven't been clicked (testing them from a session that runs over this wifi would cut it off). Hidden networks and enterprise (802.1X) logins aren't supported yet.
 - Bluetooth: power, scan start/stop (and stop on close), the nearby list and the page layout are checked. Pairing/connecting/disconnecting/forgetting a real device haven't been. The pairing agent registers (checked: no error on the page) but hasn't paired a real device yet; the first attempt without it failed with bluetoothd's "No agent available for request type 2".
 - Click-away: verified with virtual clicks (`wlrctl pointer`) on the desktop, empty bar, and the opening icon itself, after opening from a bar widget.
