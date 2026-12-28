@@ -142,6 +142,32 @@ pub fn fit_within(src: &Path, max: u32) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// A still frame from a video (10% in, past any fade from black), cached.
+/// Uses mpv, which video wallpapers need anyway. Slow (seconds for 4K), so
+/// the shell calls it when a video wallpaper starts, ahead of any lock.
+pub fn video_still(src: &Path) -> Result<PathBuf, String> {
+    let dir = cache_dir().join(format!("still-{}", key(src, 0, 0, WallpaperFit::Cover)));
+    let out = dir.join("00000001.jpg");
+    if out.exists() {
+        return Ok(out);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let status = std::process::Command::new("mpv")
+        .args(["--no-config", "--really-quiet", "--no-audio", "--start=10%", "--frames=1", "--vo=image"])
+        .args(["--vo-image-format=jpg", "--vo-image-jpeg-quality=92"])
+        .arg(format!("--vo-image-outdir={}", dir.display()))
+        .arg(src)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("mpv: {e}"))?;
+    if !status.success() || !out.exists() {
+        return Err(format!("mpv couldn't take a frame from {}", src.display()));
+    }
+    Ok(out)
+}
+
 /// PNG with fast compression: these are a local cache, written once.
 fn save_fast(img: &RgbaImage, path: &Path) -> Result<(), String> {
     use image::ImageEncoder;

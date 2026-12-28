@@ -42,6 +42,8 @@ pub struct Idle {
     /// Dim overlays, one per output.
     dims: Vec<Id>,
     screen_off: bool,
+    /// Passed to the locker as its background.
+    wallpaper: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,8 +71,16 @@ impl Idle {
         self.dims.retain(|d| *d != id);
     }
 
-    /// `outputs`: where to put dim overlays.
-    pub fn update(&mut self, message: Message, cfg: &Config, outputs: &[String]) -> Task<app::Message> {
+    /// `outputs`: where to put dim overlays. `wallpaper`: what the focused
+    /// output shows, for the lock screen's background.
+    pub fn update(
+        &mut self,
+        message: Message,
+        cfg: &Config,
+        outputs: &[String],
+        wallpaper: Option<std::path::PathBuf>,
+    ) -> Task<app::Message> {
+        self.wallpaper = wallpaper;
         let done = |t: Task<Message>| t.map(app::Message::Idle);
         match message {
             Message::Idle(idle::Event::Idle(i)) => match steps(cfg).get(i).map(|(s, _)| *s) {
@@ -111,7 +121,12 @@ impl Idle {
             return Task::none();
         }
         let exe = std::env::current_exe().unwrap_or_else(|_| "ariel".into());
-        match Command::new(exe).arg("lock").spawn() {
+        let mut cmd = Command::new(exe);
+        cmd.arg("lock");
+        if let Some(w) = &self.wallpaper {
+            cmd.arg("--background").arg(w);
+        }
+        match cmd.spawn() {
             Ok(child) => self.locker = Some(child),
             Err(e) => eprintln!("ariel: couldn't start the lock screen: {e}"),
         }

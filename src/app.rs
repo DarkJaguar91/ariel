@@ -212,7 +212,8 @@ impl App {
             Message::Wallpaper(msg) => self.wallpaper.update(msg, &self.config),
             Message::Idle(msg) => {
                 let outputs: Vec<String> = self.bars.values().cloned().collect();
-                self.idle.update(msg, &self.config, &outputs)
+                let wallpaper = self.wallpaper.current(self.workspaces.focused_output());
+                self.idle.update(msg, &self.config, &outputs, wallpaper)
             }
             Message::Launcher(msg) => {
                 let output = self.workspaces.focused_output();

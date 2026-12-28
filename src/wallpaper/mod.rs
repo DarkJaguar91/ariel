@@ -164,7 +164,13 @@ impl Wallpaper {
                         Ok(child) => slot.mpv = Some(child),
                         Err(e) => eprintln!("ariel: wallpaper: mpvpaper: {e}"),
                     }
-                    slot.video_file = Some(file);
+                    slot.video_file = Some(file.clone());
+                    // Have the lock screen's still frame ready before it's needed.
+                    std::thread::spawn(move || {
+                        if let Err(e) = tiles::video_still(&file).and_then(|f| tiles::fit_within(&f, 2048)) {
+                            eprintln!("ariel: wallpaper: lock screen frame: {e}");
+                        }
+                    });
                 }
                 close_surface(slot, &mut self.surfaces)
             }
@@ -277,15 +283,27 @@ impl Wallpaper {
     }
 }
 
-/// Background for the lock screen: the default wallpaper if it's a still
-/// image (a slideshow directory or video has no single picture), scaled to
-/// fit iced's atlas. Blocking; the locker calls it once at start.
-pub fn lock_background(cfg: &Config) -> Option<PathBuf> {
-    let src = expand_home(cfg.wallpaper.path.as_deref()?.trim());
-    if kind(&src) != Some(Kind::Image) {
-        return None;
+/// Background image for the lock screen: `current` (what the shell shows
+/// on the focused output) if given, else the configured default file. A
+/// video gives its still frame. Scaled to fit iced's atlas. Blocking; the
+/// locker calls it once at start.
+pub fn lock_background(cfg: &Config, current: Option<PathBuf>) -> Option<PathBuf> {
+    let src = current.or_else(|| cfg.wallpaper.path.as_deref().map(|p| expand_home(p.trim())))?;
+    let image = match kind(&src)? {
+        Kind::Image => src,
+        Kind::Video => tiles::video_still(&src).inspect_err(|e| eprintln!("ariel lock: background: {e}")).ok()?,
+    };
+    tiles::fit_within(&image, 2048).inspect_err(|e| eprintln!("ariel lock: background: {e}")).ok()
+}
+
+impl Wallpaper {
+    /// The file shown on `output` (or any output), for the lock screen.
+    pub fn current(&self, output: Option<&str>) -> Option<PathBuf> {
+        output
+            .and_then(|o| self.slots.get(o))
+            .or_else(|| self.slots.values().next())
+            .and_then(|s| s.current.clone())
     }
-    tiles::fit_within(&src, 2048).inspect_err(|e| eprintln!("ariel lock: background: {e}")).ok()
 }
 
 fn slot_video_file(slot: &Slot) -> Option<&PathBuf> {

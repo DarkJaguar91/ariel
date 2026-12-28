@@ -157,7 +157,7 @@ Next:
 Ideas: follow umbriel's `theme` event for colours. Popups via iced_layershell `NewPopUp`.
 
 ## Unverified so far
-- Lock screen: locking, fail-secure on locker crash, and PAM rejecting a wrong password are verified (nested umbriel + an ignored test). The lock screen's look and a *correct* password unlocking haven't been seen: screenshots are blocked while locked. Suspend and lock-before-sleep haven't run for real (inhibitor is taken).
+- Lock screen: locking, unlocking with the real password (by the owner), fail-secure on locker crash, and PAM rejecting a wrong password are verified. The video-still background is cached on video start; not yet seen on the lock screen itself (screenshots are blocked while locked). Suspend and lock-before-sleep haven't run for real (inhibitor is taken).
 - Wallpaper: still (tiled) checked on a virtual output; video starts mpvpaper and dies with ariel. Slideshow rotation and per-output overrides haven't been watched.
 - Launcher: launching itself goes through umbriel `spawn` (verified with `true`); not clicked in the UI.
 - Wi-Fi tab: list, scan and the connected network's buttons are checked. Connecting, the password prompt, disconnect and forget haven't been clicked (testing them from a session that runs over this wifi would cut it off). Hidden networks and enterprise (802.1X) logins aren't supported yet.

@@ -49,10 +49,9 @@ enum Message {
 }
 
 impl Lock {
-    fn new(cfg: Config) -> (Self, Task<Message>) {
+    fn new(cfg: Config, background: Option<PathBuf>) -> (Self, Task<Message>) {
         let user = std::env::var("USER").unwrap_or_default();
         let service = auth::service(cfg.lock.pam_service.as_deref());
-        let background = crate::wallpaper::lock_background(&cfg);
         (
             Self {
                 cfg,
@@ -187,16 +186,23 @@ impl Lock {
     }
 }
 
-/// `ariel lock`.
-pub fn run() -> ExitCode {
+/// `ariel lock [--background <file>]`. The shell passes the wallpaper on
+/// the focused output; run by hand, the configured default is used.
+pub fn run(args: &[String]) -> ExitCode {
     let cfg = config::load().unwrap_or_default();
+    let current = args
+        .iter()
+        .position(|a| a == "--background")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
+    let background = crate::wallpaper::lock_background(&cfg, current);
     let settings = iced_sessionlock::settings::Settings {
         default_font: cfg.font(),
         default_text_size: iced::Pixels(cfg.font.size),
         ..Default::default()
     };
     let theme_cfg = cfg.clone();
-    let result = iced_sessionlock::application(move || Lock::new(cfg.clone()), Lock::update, Lock::view)
+    let result = iced_sessionlock::application(move || Lock::new(cfg.clone(), background.clone()), Lock::update, Lock::view)
         .subscription(Lock::subscription)
         .theme(move |_: &Lock| theme::iced_theme(&theme_cfg))
         .settings(settings)
