@@ -9,10 +9,13 @@ position = "top"        # "top" or "bottom"
 height = 32
 padding = 8             # space between the bar's edges and its widgets
 spacing = 12            # space between widgets in a section
-# Widgets: "workspaces", "clock"
+# Widgets: "workspaces", "clock", "battery", "sound", "network", "bluetooth",
+# "performance". Status widgets hide themselves when there's nothing to show
+# (no battery, service not running), and their backends only run while
+# they're in the bar.
 left = ["workspaces"]
 center = ["clock"]
-right = []
+right = []              # e.g. ["performance", "network", "bluetooth", "sound", "battery"]
 
 [colors]                # "#rrggbb" or "#rrggbbaa"
 background = "#1a1b26eb"
@@ -24,7 +27,46 @@ urgent = "#f7768e"      # urgent workspaces, errors
 
 [font]
 # family = "Inter"      # any installed font; unset uses the default sans-serif
+                        # Status icons are Nerd Font glyphs, so pick a Nerd Font
+                        # (e.g. "Ubuntu Nerd Font Propo") or have one installed
+                        # for fallback.
 size = 13
 
 [clock]
 format = "%a %b %-d  %H:%M"   # chrono strftime: https://docs.rs/chrono/latest/chrono/format/strftime/
+
+# Widget `format` strings fill in {placeholders}; unknown ones are shown as
+# written. Text is trimmed, so an empty value at either end leaves no gap.
+
+[battery]               # UPower
+format = "{icon} {percent}%"    # also {time}: "1h 05m" until empty/full
+warning = 20            # at or below this percent (discharging): urgent colour
+
+[sound]                 # PulseAudio / pipewire-pulse. Click: mute. Scroll: volume.
+format = "{icon} {volume}%"     # also {device}: the output's description
+step = 5                # percent per scroll step
+max = 100               # scrolling won't go above this percent
+
+[network]               # NetworkManager
+format = "{icon} {name}"        # name: SSID or connection name; also {strength}
+
+[bluetooth]             # BlueZ. Click: toggle the adapter's power.
+format = "{icon} {devices}"     # connected devices (with battery %); also {count}
+
+[performance]           # /proc and hwmon
+format = "\U000F0EE0 {cpu}%  \U000F035B {memory}%  \U000F050F {temp}°"
+interval = 2            # seconds between readings
+# sensor = "k10temp"    # hwmon name (cat /sys/class/hwmon/*/name); unset picks
+                        # the first of k10temp, zenpower, coretemp, cpu_thermal, acpitz
+
+[brightness]            # used by `ariel msg brightness-up/down` (set via logind)
+step = 5                # percent per press; never goes below 1%
+# device = "amdgpu_bl1" # /sys/class/backlight name; unset uses the first
+
+[osd]                   # volume/brightness popup on the focused output
+enabled = true
+position = "bottom"     # "top", "bottom" or "center"
+margin = 80             # distance from that screen edge
+width = 320
+height = 56
+timeout = 1500          # milliseconds before it hides

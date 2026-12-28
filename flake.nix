@@ -17,6 +17,9 @@
           vulkan-loader
           libGL
         ];
+
+      # Linked normally (found via pkg-config), so Nix sets their rpath itself.
+      linkedLibs = pkgs: [ pkgs.libpulseaudio ];
     in
     {
       packages = forAll (pkgs: {
@@ -26,7 +29,7 @@
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = runtimeLibs pkgs;
+          buildInputs = runtimeLibs pkgs ++ linkedLibs pkgs;
           postFixup = ''
             patchelf --add-rpath ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)} $out/bin/ariel
           '';
@@ -44,7 +47,7 @@
             rustfmt
             pkg-config
           ];
-          buildInputs = runtimeLibs pkgs;
+          buildInputs = runtimeLibs pkgs ++ linkedLibs pkgs;
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
         };
       });

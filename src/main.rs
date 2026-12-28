@@ -1,6 +1,9 @@
 mod app;
 mod bar;
 mod config;
+mod format;
+mod ipc;
+mod osd;
 mod services;
 mod theme;
 mod widgets;
@@ -10,7 +13,21 @@ use iced::Pixels;
 use iced_layershell::daemon;
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 
-fn main() -> Result<(), iced_layershell::Error> {
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("msg") {
+        return ipc::client(&args[1..]);
+    }
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ariel: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), iced_layershell::Error> {
     let (config, error) = match config::load() {
         Ok(cfg) => (cfg, None),
         Err(e) => {

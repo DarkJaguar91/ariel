@@ -19,6 +19,13 @@ pub struct Config {
     pub colors: Colors,
     pub font: Font,
     pub clock: Clock,
+    pub battery: Battery,
+    pub sound: Sound,
+    pub network: Network,
+    pub bluetooth: Bluetooth,
+    pub performance: Performance,
+    pub brightness: Brightness,
+    pub osd: Osd,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -46,6 +53,15 @@ impl Default for Bar {
             center: vec![Kind::Clock],
             right: vec![],
         }
+    }
+}
+
+impl Bar {
+    /// Whether `kind` is placed anywhere in the bar.
+    pub fn uses(&self, kind: Kind) -> bool {
+        [&self.left, &self.center, &self.right]
+            .iter()
+            .any(|section| section.contains(&kind))
     }
 }
 
@@ -118,6 +134,147 @@ impl Default for Clock {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Battery {
+    /// Placeholders: {icon} {percent} {time}
+    pub format: String,
+    /// At or below this percent (while not charging) the battery shows in
+    /// the urgent colour.
+    pub warning: u8,
+}
+
+impl Default for Battery {
+    fn default() -> Self {
+        Self {
+            format: "{icon} {percent}%".into(),
+            warning: 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sound {
+    /// Placeholders: {icon} {volume} {device}
+    pub format: String,
+    /// Percent per scroll step.
+    pub step: u8,
+    /// Scrolling won't raise the volume past this percent.
+    pub max: u16,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            format: "{icon} {volume}%".into(),
+            step: 5,
+            max: 100,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Network {
+    /// Placeholders: {icon} {name} (SSID or connection name) {strength}
+    pub format: String,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self {
+            format: "{icon} {name}".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bluetooth {
+    /// Placeholders: {icon} {devices} (connected device names) {count}
+    pub format: String,
+}
+
+impl Default for Bluetooth {
+    fn default() -> Self {
+        Self {
+            format: "{icon} {devices}".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Performance {
+    /// Placeholders: {cpu} {memory} {temp}
+    pub format: String,
+    /// Seconds between readings.
+    pub interval: u64,
+    /// hwmon sensor name (`cat /sys/class/hwmon/*/name`); unset picks the
+    /// first known CPU sensor.
+    pub sensor: Option<String>,
+}
+
+impl Default for Performance {
+    fn default() -> Self {
+        Self {
+            format: "\u{f0ee0} {cpu}%  \u{f035b} {memory}%  \u{f050f} {temp}°".into(),
+            interval: 2,
+            sensor: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Brightness {
+    /// Percent per `ariel msg brightness-up/down`.
+    pub step: u8,
+    /// /sys/class/backlight device; unset uses the first one.
+    pub device: Option<String>,
+}
+
+impl Default for Brightness {
+    fn default() -> Self {
+        Self { step: 5, device: None }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Osd {
+    pub enabled: bool,
+    pub position: OsdPosition,
+    /// Distance from the anchored screen edge.
+    pub margin: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Milliseconds before it hides.
+    pub timeout: u64,
+}
+
+impl Default for Osd {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: OsdPosition::Bottom,
+            margin: 80,
+            width: 320,
+            height: 56,
+            timeout: 1500,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OsdPosition {
+    Top,
+    Bottom,
+    Center,
+}
+
 impl Config {
     pub fn font(&self) -> iced::Font {
         match &self.font.family {
@@ -153,5 +310,17 @@ pub fn load() -> Result<Config, String> {
         Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_config_parses() {
+        let text = include_str!("../../config.example.toml");
+        let cfg: Config = toml::from_str(text).expect("config.example.toml");
+        assert_eq!(cfg.performance.format, Performance::default().format);
     }
 }

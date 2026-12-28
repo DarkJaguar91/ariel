@@ -35,7 +35,7 @@ pub fn surface(output: &str, cfg: &Config) -> NewLayerShellSettings {
 pub fn view<'a>(app: &'a App, output: &'a str) -> Element<'a, Message> {
     let cfg = &app.config;
     let section = |kinds: &[Kind]| {
-        row(kinds.iter().map(|kind| widget(app, *kind, output)))
+        row(kinds.iter().filter_map(|kind| widget(app, *kind, output)))
             .spacing(f32::from(cfg.bar.spacing))
             .align_y(Alignment::Center)
     };
@@ -53,21 +53,38 @@ pub fn view<'a>(app: &'a App, output: &'a str) -> Element<'a, Message> {
         );
     }
 
-    row![
-        container(section(&cfg.bar.left)).width(Length::Fill),
-        section(&cfg.bar.center),
-        container(right).width(Length::Fill).align_x(Horizontal::Right),
-    ]
-    .padding([0, cfg.bar.padding])
-    .align_y(Alignment::Center)
+    // Surfaces are transparent (so the OSD can have rounded corners); the
+    // bar paints its own background.
+    let bg = cfg.colors.background;
+    container(
+        row![
+            container(section(&cfg.bar.left)).width(Length::Fill),
+            section(&cfg.bar.center),
+            container(right).width(Length::Fill).align_x(Horizontal::Right),
+        ]
+        .padding([0, cfg.bar.padding])
+        .align_y(Alignment::Center)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
     .height(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(bg.into()),
+        ..container::Style::default()
+    })
     .into()
 }
 
-fn widget<'a>(app: &'a App, kind: Kind, output: &str) -> Element<'a, Message> {
+/// `None` when the widget has nothing to show, so it takes no space.
+fn widget<'a>(app: &'a App, kind: Kind, output: &str) -> Option<Element<'a, Message>> {
     let cfg = &app.config;
     match kind {
-        Kind::Workspaces => app.workspaces.view(output, cfg).map(Message::Workspaces),
-        Kind::Clock => app.clock.view(cfg).map(Message::Clock),
+        Kind::Workspaces => Some(app.workspaces.view(output, cfg).map(Message::Workspaces)),
+        Kind::Clock => Some(app.clock.view(cfg).map(Message::Clock)),
+        Kind::Battery => app.battery.view(cfg).map(|e| e.map(Message::Battery)),
+        Kind::Sound => app.sound.view(cfg).map(|e| e.map(Message::Sound)),
+        Kind::Network => app.network.view(cfg).map(|e| e.map(Message::Network)),
+        Kind::Bluetooth => app.bluetooth.view(cfg).map(|e| e.map(Message::Bluetooth)),
+        Kind::Performance => app.performance.view(cfg).map(|e| e.map(Message::Performance)),
     }
 }

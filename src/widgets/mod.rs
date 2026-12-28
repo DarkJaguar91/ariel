@@ -1,8 +1,15 @@
 //! Bar widgets. Each widget lives in its own file and follows the same shape:
 //! a state struct, its own `Message` enum, `update`, `view`, and (if it needs
 //! one) `subscription`. The app wraps each widget's `Message` in its own.
+//! Status widgets' `view` returns `None` when there's nothing to show (no
+//! battery, service not running), so the bar leaves no gap for them.
 
+pub mod battery;
+pub mod bluetooth;
 pub mod clock;
+pub mod network;
+pub mod performance;
+pub mod sound;
 pub mod workspaces;
 
 use serde::Deserialize;
@@ -13,4 +20,9 @@ use serde::Deserialize;
 pub enum Kind {
     Workspaces,
     Clock,
+    Battery,
+    Sound,
+    Network,
+    Bluetooth,
+    Performance,
 }

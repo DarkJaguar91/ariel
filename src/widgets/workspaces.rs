@@ -26,6 +26,11 @@ impl Workspaces {
         }
     }
 
+    /// Output holding the focused workspace, for placing popups.
+    pub fn focused_output(&self) -> Option<&str> {
+        self.list.iter().find(|ws| ws.focused).map(|ws| ws.output.as_str())
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Updated(mut list) => {
