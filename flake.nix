@@ -62,6 +62,24 @@
         };
       });
 
+      # `nix flake check path:.`: formatting and lints, plus the package build.
+      checks = forAll (pkgs: {
+        package = self.packages.${pkgs.system}.default;
+        fmt = pkgs.runCommand "ariel-fmt" { nativeBuildInputs = [ pkgs.cargo pkgs.rustfmt ]; } ''
+          cd ${./.}
+          cargo fmt --check
+          touch $out
+        '';
+        clippy = self.packages.${pkgs.system}.default.overrideAttrs (old: {
+          pname = "ariel-clippy";
+          nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.clippy ];
+          buildPhase = "cargo clippy --offline --all-targets -- -D warnings";
+          doCheck = false;
+          installPhase = "touch $out";
+          postFixup = "";
+        });
+      });
+
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
