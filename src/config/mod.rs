@@ -150,6 +150,10 @@ pub struct ColorSettings {
     pub from_wallpaper: bool,
     /// Give umbriel the wallpaper's colours too.
     pub umbriel: bool,
+    /// Write them to the files GTK apps read.
+    pub gtk: bool,
+    /// Write them to the files Qt and KDE apps read.
+    pub qt: bool,
     #[serde(deserialize_with = "color::optional")]
     pub background: Option<Color>,
     #[serde(deserialize_with = "color::optional")]
@@ -169,6 +173,8 @@ impl Default for ColorSettings {
         Self {
             from_wallpaper: true,
             umbriel: true,
+            gtk: true,
+            qt: true,
             background: None,
             foreground: None,
             muted: None,

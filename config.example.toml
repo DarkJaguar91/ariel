@@ -24,6 +24,10 @@ right = ["recording", "performance", "network", "bluetooth", "sound", "battery",
 from_wallpaper = true   # make the colours from the wallpaper (a video's still frame)
 umbriel = true          # and give them to umbriel: borders, tabs, title bars, overview.
                         # Only until it exits; its config files aren't changed
+gtk = true              # and to GTK 3 and 4 apps, through an import in ~/.config/gtk-*/gtk.css.
+                        # GTK 3 needs the adw-gtk3 theme. Running apps change when restarted
+qt = true               # and to Qt and KDE apps, through qt5ct/qt6ct's settings and kdeglobals.
+                        # Plain Qt apps need qt6ct and QT_QPA_PLATFORMTHEME=qt5ct
 # Any colour set here is used as it is: "#rrggbb" or "#rrggbbaa". These are
 # the defaults without a wallpaper.
 # background = "#1a1b26eb"
