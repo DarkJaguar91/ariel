@@ -17,6 +17,7 @@ use crate::ipc::{self, Command};
 use crate::launcher::{self, Launcher};
 use crate::notifications::{self, Notifications};
 use crate::osd::{self, Osd};
+use crate::palette::{self, Palette};
 use crate::services::umbriel;
 use crate::services::{brightness, mpris, sound as sound_service};
 use crate::theme;
@@ -50,6 +51,7 @@ pub struct App {
     launcher: Launcher,
     clipboard: Clipboard,
     wallpaper: Wallpaper,
+    palette: Palette,
     wallpaper_selector: Selector,
     screenshot: Screenshot,
     pub recorder: Recorder,
@@ -82,6 +84,7 @@ pub enum Message {
     Launcher(launcher::Message),
     Clipboard(clipboard::Message),
     Wallpaper(wallpaper::Message),
+    Palette(palette::Message),
     WallpaperSelector(wallpaper_selector::Message),
     Screenshot(screenshot::Message),
     Recorder(recording::Message),
@@ -94,7 +97,9 @@ pub enum Message {
 }
 
 impl App {
-    pub fn new(config: Config, config_error: Option<String>) -> (Self, Task<Message>) {
+    pub fn new(mut config: Config, config_error: Option<String>) -> (Self, Task<Message>) {
+        let palette = Palette::new(&config);
+        config.resolve_colors(palette.scheme(&config));
         let app = Self {
             config,
             config_error,
@@ -114,6 +119,7 @@ impl App {
             launcher: Launcher::default(),
             clipboard: Clipboard::default(),
             wallpaper: Wallpaper::default(),
+            palette,
             wallpaper_selector: Selector::default(),
             screenshot: Screenshot::default(),
             recorder: Recorder::default(),
@@ -190,16 +196,20 @@ impl App {
                 self.config_error = Some(e);
                 Task::none()
             }
-            Message::Umbriel(umbriel::Event::Outputs(outputs)) => Task::batch([
-                self.sync_bars(&outputs),
-                self.wallpaper.set_outputs(&outputs, &self.config),
-                self.notifications
-                    .set_outputs(&outputs, &self.config, self.workspaces.focused_output()),
-            ]),
+            Message::Umbriel(umbriel::Event::Outputs(outputs)) => {
+                let tasks = Task::batch([
+                    self.sync_bars(&outputs),
+                    self.wallpaper.set_outputs(&outputs, &self.config),
+                    self.notifications
+                        .set_outputs(&outputs, &self.config, self.workspaces.focused_output()),
+                ]);
+                Task::batch([tasks, self.follow_wallpaper()])
+            }
             Message::Umbriel(umbriel::Event::Workspaces(list)) => {
                 self.update(Message::Workspaces(workspaces::Message::Updated(list)))
             }
             Message::Umbriel(umbriel::Event::Disconnected) => {
+                self.palette.umbriel_gone();
                 self.update(Message::Workspaces(workspaces::Message::Disconnected))
             }
             Message::WindowClosed(id) => {
@@ -287,7 +297,15 @@ impl App {
             Message::LauncherButton(launcher_button::Message::Toggle) => {
                 self.update(Message::Launcher(launcher::Message::Toggle))
             }
-            Message::Wallpaper(msg) => self.wallpaper.update(msg, &self.config),
+            Message::Wallpaper(msg) => {
+                let task = self.wallpaper.update(msg, &self.config);
+                Task::batch([task, self.follow_wallpaper()])
+            }
+            Message::Palette(msg) => {
+                let task = self.palette.update(msg, &self.config);
+                self.config.resolve_colors(self.palette.scheme(&self.config));
+                task
+            }
             Message::Screenshot(msg) => self.screenshot.update(msg, &self.config),
             Message::Recorder(msg) => self.recorder.update(msg, &self.config),
             Message::Recording(recording_widget::Message::Stop) => self.command(Command::Record(None)),
@@ -397,7 +415,7 @@ impl App {
             Command::NotificationsClear => {
                 return self.update(Message::Notifications(notifications::Message::Clear));
             }
-            Command::WallpaperNext => return self.wallpaper.update(wallpaper::Message::Next, &self.config),
+            Command::WallpaperNext => return self.update(Message::Wallpaper(wallpaper::Message::Next)),
             Command::Screenshot(mode) => {
                 let output = self.workspaces.focused_output();
                 return self.screenshot.take(mode, output);
@@ -442,16 +460,25 @@ impl App {
         self.osd.show(content, output, &self.config)
     }
 
+    /// Have the colours match the focused output's wallpaper. Only called
+    /// when a wallpaper changes, so moving focus doesn't recolour things.
+    fn follow_wallpaper(&mut self) -> Task<Message> {
+        let wallpaper = self.wallpaper.current(self.workspaces.focused_output());
+        self.palette.follow(wallpaper, &self.config)
+    }
+
     /// Swap in a new config. Colours, fonts and layout apply on the next
     /// redraw; surface geometry changes have to be sent to each bar.
     fn apply_config(&mut self, new: Config) -> Task<Message> {
         let old = std::mem::replace(&mut self.config, new);
         self.config_error = None;
         let wallpaper = self.wallpaper.sync(&self.config, false);
+        let palette = self.follow_wallpaper();
+        self.config.resolve_colors(self.palette.scheme(&self.config));
         self.clipboard.config_changed(&self.config);
         let output = self.workspaces.focused_output();
         let notifications = self.notifications.config_changed(&self.config, output);
-        let surfaces = Task::batch([wallpaper, notifications]);
+        let surfaces = Task::batch([wallpaper, palette, notifications]);
 
         let bar = &self.config.bar;
         if (old.bar.position, old.bar.height) == (bar.position, bar.height) {

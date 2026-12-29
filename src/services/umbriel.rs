@@ -140,6 +140,19 @@ pub async fn focus_window(id: &str) -> Result<(), String> {
         .map(|_| ())
 }
 
+/// Override a config value until umbriel exits; `value` is TOML. Its files
+/// aren't changed.
+pub async fn set_config(key: &'static str, value: String) -> Result<(), String> {
+    request(json!({"cmd": "config-set", "args": [key, value]}))
+        .await
+        .map(|_| ())
+}
+
+/// Drop an override: the files count again.
+pub async fn unset_config(key: &'static str) -> Result<(), String> {
+    request(json!({"cmd": "config-unset", "args": [key]})).await.map(|_| ())
+}
+
 /// How long umbriel gets to start the token helper.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(1);
 

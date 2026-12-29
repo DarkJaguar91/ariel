@@ -12,6 +12,7 @@
 //! and the fit, so later starts don't re-scale.
 
 use crate::config::WallpaperFit;
+use crate::palette::scheme::Scheme;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, RgbaImage};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -164,6 +165,13 @@ pub fn video_still(src: &Path) -> Result<PathBuf, String> {
     if out.exists() {
         return Ok(out);
     }
+    // The lock screen's frame and the colours both ask when a video starts;
+    // the second waits, rather than read a half-written file.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    if out.exists() {
+        return Ok(out);
+    }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let status = std::process::Command::new("mpv")
         .args([
@@ -226,6 +234,66 @@ pub fn preview_in_child(
     cached_preview(src, width, height, fit).ok_or_else(|| format!("{}: no preview made", src.display()))
 }
 
+/// Bump when schemes are made differently, so cached ones aren't used.
+const SCHEME_VERSION: u32 = 1;
+
+fn scheme_path(src: &Path) -> PathBuf {
+    let key = key(src, SCHEME_VERSION, 0, WallpaperFit::Cover);
+    cache_dir().join("schemes").join(format!("{key}.json"))
+}
+
+fn last_scheme_path() -> PathBuf {
+    cache_dir().join("schemes").join("last.json")
+}
+
+fn read_scheme(path: &Path) -> Option<Scheme> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// The scheme of `src`, if it's been made already. Cheap.
+pub fn cached_scheme(src: &Path) -> Option<Scheme> {
+    read_scheme(&scheme_path(src))
+}
+
+/// The one used most recently.
+pub fn last_scheme() -> Option<Scheme> {
+    read_scheme(&last_scheme_path())
+}
+
+/// Blocking: colours for `src` (a video's still frame), cached.
+pub fn scheme_in_child(src: &Path, video: bool) -> Result<Scheme, String> {
+    let scheme = match cached_scheme(src) {
+        Some(s) => s,
+        None => {
+            // Here rather than in the child, to share its lock.
+            let image = if video { video_still(src)? } else { src.to_path_buf() };
+            child(&["scheme", &src.to_string_lossy(), &image.to_string_lossy()])?;
+            cached_scheme(src).ok_or_else(|| format!("{}: no colours made", src.display()))?
+        }
+    };
+    if last_scheme() != Some(scheme) {
+        // Only for the next start's first frames, so failing is fine.
+        let _ = save_scheme(&scheme, &last_scheme_path());
+    }
+    Ok(scheme)
+}
+
+/// Written to a temporary name first, so a half-written file is never read.
+fn save_scheme(scheme: &Scheme, path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path.parent().ok_or("no cache directory")?).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("tmp");
+    let json = serde_json::to_vec(scheme).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Blocking: make and cache the scheme of `src` from `image`.
+fn scheme(src: &Path, image: &Path) -> Result<(), String> {
+    // Small is enough, and averages out noise.
+    let small = open(image)?.thumbnail(160, 160).to_rgb8();
+    save_scheme(&Scheme::from_pixels(small.pixels().map(|p| p.0)), &scheme_path(src))
+}
+
 fn flag(on: bool) -> &'static str {
     if on { "1" } else { "0" }
 }
@@ -261,11 +329,15 @@ fn child(args: &[&str]) -> Result<(), String> {
 
 /// `ariel __cache thumbnail <src> <video 0|1> <w> <h>` or
 /// `ariel __cache preview <src> <video 0|1> <w> <h> <fit>`: make one cached
-/// file and exit. Only the shell runs this.
+/// file and exit; or `ariel __cache scheme <src> <image>`. Only the shell
+/// runs this.
 pub fn child_main(args: &[String]) -> std::process::ExitCode {
     let result = (|| {
         let arg = |i: usize| args.get(i).map(String::as_str).ok_or("missing argument");
         let num = |i: usize| arg(i)?.parse::<u32>().map_err(|e| e.to_string());
+        if arg(0)? == "scheme" {
+            return scheme(Path::new(arg(1)?), Path::new(arg(2)?));
+        }
         let (src, video) = (Path::new(arg(1)?), arg(2)? == "1");
         match arg(0)? {
             "thumbnail" => thumbnail(src, video, num(3)?, num(4)?).map(drop),

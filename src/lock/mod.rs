@@ -205,7 +205,11 @@ impl Lock {
 /// `ariel lock [--background <file>]`. The shell passes the wallpaper on
 /// the focused output; run by hand, the configured default is used.
 pub fn run(args: &[String]) -> ExitCode {
-    let cfg = config::load().unwrap_or_default();
+    let mut cfg = config::load().unwrap_or_default();
+    if cfg.colors_from_wallpaper() {
+        // What the shell is using.
+        cfg.resolve_colors(crate::wallpaper::tiles::last_scheme().as_ref());
+    }
     let current = args
         .iter()
         .position(|a| a == "--background")

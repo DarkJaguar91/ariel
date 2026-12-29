@@ -3,9 +3,11 @@
 use iced::Color;
 use serde::{Deserialize, Deserializer, de};
 
-pub fn hex<'de, D: Deserializer<'de>>(d: D) -> Result<Color, D::Error> {
+pub fn optional<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Color>, D::Error> {
     let s = String::deserialize(d)?;
-    parse(&s).ok_or_else(|| de::Error::custom(format!("invalid colour {s:?}, expected #rrggbb or #rrggbbaa")))
+    parse(&s)
+        .map(Some)
+        .ok_or_else(|| de::Error::custom(format!("invalid colour {s:?}, expected #rrggbb or #rrggbbaa")))
 }
 
 fn parse(s: &str) -> Option<Color> {

@@ -57,6 +57,10 @@ fn kind(path: &Path) -> Option<Kind> {
     }
 }
 
+pub fn is_video(path: &Path) -> bool {
+    kind(path) == Some(Kind::Video)
+}
+
 /// What one output shows.
 #[derive(Default)]
 struct Slot {

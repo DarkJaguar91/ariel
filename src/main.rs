@@ -12,6 +12,7 @@ mod launcher;
 mod lock;
 mod notifications;
 mod osd;
+mod palette;
 mod services;
 mod theme;
 mod wallpaper;

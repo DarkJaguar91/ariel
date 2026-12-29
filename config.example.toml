@@ -20,13 +20,18 @@ left = ["launcher", "workspaces", "media"]
 center = ["clock"]
 right = ["recording", "performance", "network", "bluetooth", "sound", "battery", "notifications", "control-center"]
 
-[colors]                # "#rrggbb" or "#rrggbbaa"
-background = "#1a1b26eb"
-foreground = "#c0caf5"
-muted = "#565f89"       # empty workspaces, inactive text
-surface = "#292e42"     # occupied workspaces, hover
-accent = "#7aa2f7"      # focused workspace
-urgent = "#f7768e"      # urgent workspaces, errors
+[colors]
+from_wallpaper = true   # make the colours from the wallpaper (a video's still frame)
+umbriel = true          # and give them to umbriel: borders, tabs, title bars, overview.
+                        # Only until it exits; its config files aren't changed
+# Any colour set here is used as it is: "#rrggbb" or "#rrggbbaa". These are
+# the defaults without a wallpaper.
+# background = "#1a1b26eb"
+# foreground = "#c0caf5"
+# muted = "#565f89"     # empty workspaces, inactive text
+# surface = "#292e42"   # occupied workspaces, hover
+# accent = "#7aa2f7"    # focused workspace
+# urgent = "#f7768e"    # urgent workspaces, errors
 
 [font]
 # family = "Inter"      # any installed font; unset uses the default sans-serif

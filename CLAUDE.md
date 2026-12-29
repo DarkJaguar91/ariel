@@ -37,7 +37,8 @@ src/
 │   ├── watch.rs       inotify watcher on the config DIRECTORY -> reload events
 │   └── color.rs       "#rrggbb[aa]" parser (+ tests)
 ├── backdrop.rs        invisible full-screen click catcher under popups
-├── launcher/          app launcher (mod.rs) + launch history/frecency (history.rs)
+├── launcher/          app launcher (mod.rs) + ranking (matching.rs) + launch history/frecency (history.rs)
+├── palette/           colours from the wallpaper: scheme.rs (picture → dark scheme), oklch.rs, umbriel_theme.rs (scheme → umbriel's `[colors]`), mod.rs (when to make and send it)
 ├── clipboard/         clipboard history picker (mod.rs, looks like the launcher) + the entries (history.rs, in memory only)
 ├── wallpaper/         per-output wallpaper: stills drawn by ariel (tiles.rs pre-scales + tiles ≤2048 px), videos via mpvpaper
 │   └── selector/      full-screen picker: cards fanned like a hand (fan.rs, custom widget), live preview behind; choices in ~/.local/state/ariel/wallpaper.json
@@ -115,7 +116,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Socket: `$UMBRIEL_SOCKET`, else `$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`. Protocol is one JSON object per line. Replies are `{"ok":…}` or `{"err":"…"}`.
 - Queries: `{"cmd":"workspaces"|"windows"|"outputs"|"layers"|"focused-window"|…}`.
 - Actions: `{"cmd":"action","action":"workspace-switch","workspace":2,"output":"DP-1"}`.
-- Events: `{"cmd":"subscribe","events":["workspaces","outputs",…]}`, then `{"event":…,"data":…}` lines. Payloads are **full snapshots**: replace local state, don't merge. A subscription starts with the current state of each family, so don't query first (that raced: a change between query and subscribe was lost). Other events include `windows`, `layers`, `submap`, `screencast` and `theme` (umbriel's colours, which could drive ariel's theme).
+- Events: `{"cmd":"subscribe","events":["workspaces","outputs",…]}`, then `{"event":…,"data":…}` lines. Payloads are **full snapshots**: replace local state, don't merge. A subscription starts with the current state of each family, so don't query first (that raced: a change between query and subscribe was lost). Other events include `windows`, `layers`, `submap`, `screencast` and `theme` (umbriel's colours; ariel sets those, see Colours).
 - Virtual outputs for testing hotplug: `umbriel output-create NAME 1920x1080` / `umbriel output-destroy NAME`.
 - Protocols umbriel supports that ariel will need: wlr-layer-shell, ext-session-lock-v1, wlr-screencopy, ext-image-copy-capture, wlr/ext data-control (clipboard), ext-workspace, foreign-toplevel, umbriel-screen-capture-v1. It also has an audio-spectrum input (64 bands) that Noctalia feeds.
 
@@ -145,6 +146,14 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - One type is kept per copy: files, else text, else an image. Rich text (HTML) comes back as plain text.
 - Choosing an entry pastes it: `focused-window` (asked when the picker opens) still names the window that had the keyboard; after closing, `paste::into` waits until that window reports `focused`, asking umbriel to focus it if another got it, and presses nothing if that fails. Terminals (by app id or process name) get Ctrl+Shift+V, except for images.
 - Limits: text 1 MiB, images 16 MiB each, 48 MiB in total.
+
+## Colours
+- `cfg.colors` is what views use; `cfg.palette` is `[colors]` as written. `Config::resolve_colors` merges: set by hand > wallpaper scheme > defaults. Call it after changing either.
+- The scheme takes hue and strength from the picture, but lightness is fixed per role (OKLCH), so contrast holds for any wallpaper (tested for every hue). Dark schemes only.
+- It follows the focused output's wallpaper, checked only when a wallpaper changes, not when focus moves.
+- Made in a child (`ariel __cache scheme`), cached in `~/.cache/ariel/wallpaper/schemes/` by file; bump `SCHEME_VERSION` when changing how schemes are made. `last.json` colours the first frames after a start, and the lock screen.
+- umbriel gets the whole `colors` table as one runtime override (`config-set`; one reload). It replaces the table, so every key has to be in it. Its files aren't touched; `config-unset` gives its own colours back. Sent again when umbriel restarts.
+- Launcher ranking: every typed word must match the name, or the start of a keyword. Typos are forgiven from five letters, since shorter words are often one letter apart (fire/file).
 
 ## Media
 - The visualizer only records while the widget is in the bar and a player is playing, and only the *monitor* of the default output, never a microphone. Its subscription is keyed by output name, so a device change restarts it. Levels go through a static, not messages: a message per frame would rebuild every surface. About 2% of a core while playing.
@@ -212,12 +221,13 @@ Next:
 11. ✅ Screenshots (window/region/screen → review overlay with Copy/Save) and recording (window/region/screen, toggle), `[screenshot]` / `[recording]` config
 12. Package into the NixOS flake (`~/.config/NixOS`) as an input + a systemd user service on `umbriel-session.target`, then retire Noctalia
 
-Ideas: follow umbriel's `theme` event for colours. Popups via iced_layershell `NewPopUp`.
+Ideas: popups via iced_layershell `NewPopUp`.
 
 ## Known bugs
 - Hotplug: the bar for a newly connected output can open on another output (seen with virtual outputs, 2026-12-28). `sync_bars` runs on umbriel's `outputs` event, sometimes before layershellev has the new `wl_output`'s name in `xdg_info_cache`; `OutputOption::OutputName` then resolves to `None` and the compositor picks.
 
 ## Unverified so far
+- Wallpaper colours: checked in a nested umbriel (images, a video, own colours, turning each part off) and on a contact sheet of the owner's 62 wallpapers. Not checked: several outputs, the lock screen's colours, umbriel's tabs/title bars/overview by eye.
 - Media: checked in a nested session with mpv on a private PulseAudio: widget, tab, controls, seeking, two players, output switch. Web covers checked against a local server. On the real machine only reading PipeWire's monitor was checked (with parec). Not recorded as tried: Firefox, Spotify.
 - Clipboard: picker tried by the owner on the real screen ("looks good"). Auto-paste confirmed by the owner, and checked in a nested umbriel with kitty and a GTK entry (Enter, click, pointer over another window, target closed); which apps the owner tried isn't recorded, so browsers, Electron and X11 apps may be untested. Also checked in a nested umbriel with wl-copy/wl-paste and `wtype` keys: text, images, files, secrets skipped, search, Enter/arrows/Esc/Shift+Delete, clicks, limits. Not checked: real apps (browser images, file managers, KeePassXC/Bitwarden), X11 apps.
 - Notifications: checked in a nested umbriel with virtual clicks: timeouts, hover, replace, dismiss, default/button actions, tokens sent, do not disturb, history tab, name hand-over, output removal, positions. Not checked: real apps (browser, chat, Electron), whether a token really focuses the app's window, middle-click on the bell, clicks inside the history tab, the real screen's scale.

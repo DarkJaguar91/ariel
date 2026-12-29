@@ -1,5 +1,5 @@
 //! App launcher: a centered search box over every installed app. Type to
-//! filter (fuzzy), arrows to move, Enter or click to launch, Esc or click
+//! filter (ranking in `matching.rs`), arrows to move, Enter or click to launch, Esc or click
 //! outside to close. Opened with `ariel msg launcher` or the bar button.
 //!
 //! The app list is re-read on every open (a few ms), so new installs show up
@@ -8,6 +8,7 @@
 //! keyboard exclusively, since typing is the whole point.
 
 mod history;
+mod matching;
 
 use crate::app;
 use crate::config::Config;
@@ -19,13 +20,14 @@ use iced::widget::{Column, Id, button, column, container, image, operation, row,
 use iced::window;
 use iced::{Alignment, Element, Event, Length, Subscription, Task};
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Matcher, Utf32Str};
+use matching::Target;
 
 pub const NAMESPACE: &str = "ariel-launcher";
 const BACKDROP_NAMESPACE: &str = "ariel-launcher-backdrop";
 /// Results drawn at most; more than a screenful is never useful.
 const MAX_RESULTS: usize = 60;
+/// Most points an app's use adds to its match (0–100).
+const MAX_USED: f64 = 18.0;
 const ROW_HEIGHT: f32 = 52.0;
 const ROW_SPACING: f32 = 4.0;
 const ICON_SIZE: f32 = 32.0;
@@ -43,6 +45,8 @@ pub struct Launcher {
     window: Option<window::Id>,
     backdrop: Option<window::Id>,
     apps: Vec<App>,
+    /// For matching, same order as `apps`.
+    targets: Vec<Target>,
     loaded: bool,
     query: String,
     /// Indexes into `apps`, best first.
@@ -123,6 +127,7 @@ impl Launcher {
             Message::Opened(id) if Some(id) == self.window => return operation::focus(input_id()),
             Message::Opened(_) => {}
             Message::Loaded(apps) => {
+                self.targets = apps.iter().map(|a| Target::new(&a.name, &a.search)).collect();
                 self.apps = apps;
                 self.loaded = true;
                 self.search();
@@ -198,19 +203,13 @@ impl Launcher {
         let mut scored: Vec<(f64, usize)> = if query.is_empty() {
             self.apps.iter().enumerate().map(|(i, a)| (frecency(a), i)).collect()
         } else {
-            let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-            let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
-            let mut buf = Vec::new();
-            let mut score = |s: &str| pattern.score(Utf32Str::new(s, &mut buf), &mut matcher);
-            self.apps
+            self.targets
                 .iter()
                 .enumerate()
-                .filter_map(|(i, a)| {
-                    // The name counts double; other words only if the name misses.
-                    let s = score(&a.name)
-                        .map(|s| f64::from(s) * 2.0)
-                        .or_else(|| score(&a.search).map(f64::from))?;
-                    Some((s + frecency(a) * 10.0, i))
+                .filter_map(|(i, t)| {
+                    // Use settles close calls; a clearly better match wins.
+                    let used = frecency(&self.apps[i]).min(MAX_USED);
+                    Some((t.score(query)? + used, i))
                 })
                 .collect()
         };

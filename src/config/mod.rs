@@ -6,6 +6,7 @@ mod color;
 pub mod watch;
 
 use crate::bar::widgets::Kind;
+use crate::palette::scheme::{Rgb, Scheme};
 use iced::Color;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -16,7 +17,12 @@ use std::sync::{LazyLock, Mutex};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub bar: Bar,
+    /// The colours in use. [`Config::resolve_colors`] fills them in.
+    #[serde(skip)]
     pub colors: Colors,
+    /// `[colors]` as written.
+    #[serde(rename = "colors")]
+    pub palette: ColorSettings,
     pub font: Font,
     pub clock: Clock,
     pub battery: Battery,
@@ -93,18 +99,47 @@ pub enum Position {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct ColorSettings {
+    /// Make the colours from the wallpaper. Those set below still win.
+    pub from_wallpaper: bool,
+    /// Give umbriel the wallpaper's colours too.
+    pub umbriel: bool,
+    #[serde(deserialize_with = "color::optional")]
+    pub background: Option<Color>,
+    #[serde(deserialize_with = "color::optional")]
+    pub foreground: Option<Color>,
+    #[serde(deserialize_with = "color::optional")]
+    pub muted: Option<Color>,
+    #[serde(deserialize_with = "color::optional")]
+    pub surface: Option<Color>,
+    #[serde(deserialize_with = "color::optional")]
+    pub accent: Option<Color>,
+    #[serde(deserialize_with = "color::optional")]
+    pub urgent: Option<Color>,
+}
+
+impl Default for ColorSettings {
+    fn default() -> Self {
+        Self {
+            from_wallpaper: true,
+            umbriel: true,
+            background: None,
+            foreground: None,
+            muted: None,
+            surface: None,
+            accent: None,
+            urgent: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Colors {
-    #[serde(deserialize_with = "color::hex")]
     pub background: Color,
-    #[serde(deserialize_with = "color::hex")]
     pub foreground: Color,
-    #[serde(deserialize_with = "color::hex")]
     pub muted: Color,
-    #[serde(deserialize_with = "color::hex")]
     pub surface: Color,
-    #[serde(deserialize_with = "color::hex")]
     pub accent: Color,
-    #[serde(deserialize_with = "color::hex")]
     pub urgent: Color,
 }
 
@@ -563,6 +598,41 @@ pub enum PanelPosition {
 }
 
 impl Config {
+    pub fn colors_from_wallpaper(&self) -> bool {
+        self.palette.from_wallpaper
+    }
+
+    /// Settle the colours: those in the config, else the wallpaper's
+    /// `scheme`, else the defaults.
+    pub fn resolve_colors(&mut self, scheme: Option<&Scheme>) {
+        let default = Colors::default();
+        let made = scheme.map(|s| {
+            let solid = |[r, g, b]: Rgb| Color::from_rgb8(r, g, b);
+            Colors {
+                // As see-through as the default.
+                background: Color {
+                    a: default.background.a,
+                    ..solid(s.background)
+                },
+                foreground: solid(s.foreground),
+                muted: solid(s.muted),
+                surface: solid(s.surface),
+                accent: solid(s.accent),
+                urgent: solid(s.urgent),
+            }
+        });
+        let base = made.unwrap_or(default);
+        let set = &self.palette;
+        self.colors = Colors {
+            background: set.background.unwrap_or(base.background),
+            foreground: set.foreground.unwrap_or(base.foreground),
+            muted: set.muted.unwrap_or(base.muted),
+            surface: set.surface.unwrap_or(base.surface),
+            accent: set.accent.unwrap_or(base.accent),
+            urgent: set.urgent.unwrap_or(base.urgent),
+        };
+    }
+
     pub fn font(&self) -> iced::Font {
         match &self.font.family {
             Some(name) => iced::Font::with_name(intern(name)),
@@ -629,7 +699,11 @@ pub fn path() -> PathBuf {
 pub fn load() -> Result<Config, String> {
     let path = path();
     match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(text) => {
+            let mut cfg: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            cfg.resolve_colors(None);
+            Ok(cfg)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
@@ -638,6 +712,20 @@ pub fn load() -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_set_by_hand_win() {
+        let mut cfg: Config = toml::from_str("[colors]\naccent = \"#010203\"").unwrap();
+        let scheme = Scheme::from_pixels(std::iter::repeat_n([200, 60, 60], 20));
+        cfg.resolve_colors(Some(&scheme));
+        assert_eq!(cfg.colors.accent, Color::from_rgb8(1, 2, 3));
+        let [r, g, b] = scheme.foreground;
+        assert_eq!(cfg.colors.foreground, Color::from_rgb8(r, g, b));
+        assert_eq!(cfg.colors.background.a, Colors::default().background.a);
+        cfg.resolve_colors(None);
+        assert_eq!(cfg.colors.accent, Color::from_rgb8(1, 2, 3));
+        assert_eq!(cfg.colors.muted, Colors::default().muted);
+    }
 
     #[test]
     fn example_config_parses() {
