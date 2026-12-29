@@ -5,7 +5,8 @@
 
 use super::glint::{Countdown, Glint};
 use super::{Item, Message};
-use crate::config::Config;
+use crate::config::{Config, Position};
+use crate::grow::{Grow, Motion, Origin};
 use crate::services::notifications::{Icon, Notification};
 use crate::theme;
 use iced::advanced::graphics::text::Paragraph;
@@ -40,6 +41,7 @@ pub enum Place {
 
 /// A picture ready to draw. Kept, because every new pixel handle would be
 /// uploaded again.
+#[derive(Clone)]
 pub enum Picture {
     Image(image::Handle),
     Svg(svg::Handle),
@@ -64,6 +66,7 @@ impl Picture {
 }
 
 /// Text cut to fit a popup, and how tall that makes it.
+#[derive(Clone)]
 pub struct Fitted {
     summary: String,
     body: String,
@@ -149,6 +152,8 @@ pub fn popup<'a>(
     item: &'a Item,
     fitted: &'a Fitted,
     countdown: Option<Countdown>,
+    closing: Option<Message>,
+    motion: Motion,
     cfg: &'a Config,
 ) -> Element<'a, Message> {
     let c = &cfg.colors;
@@ -158,12 +163,17 @@ pub fn popup<'a>(
         .padding(PADDING as u16)
         .width(Length::Fill)
         .height(fitted.height)
-        .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(background)),
-            border: Border::default().rounded(RADIUS).color(border).width(1),
-            ..container::Style::default()
-        });
+        .clip(true);
+    let frame = container::Style {
+        background: Some(Background::Color(background)),
+        border: Border::default().rounded(RADIUS).color(border).width(1),
+        ..container::Style::default()
+    };
+    let edge = if cfg.notifications.position.is_bottom() {
+        Position::Bottom
+    } else {
+        Position::Top
+    };
     // Drawn over the border it seems to belong to.
     let glint = countdown.map(|countdown| {
         container(Glint {
@@ -174,7 +184,11 @@ pub fn popup<'a>(
         })
         .height(fitted.height)
     });
-    clickable(item, stack![card].push(glint), Place::Popup)
+    let card = clickable(item, stack![card].push(glint), Place::Popup);
+    Grow::new(card, Origin::Edge(edge, None), frame)
+        .closing(closing)
+        .stacked(super::SPACING as f32, motion)
+        .into()
 }
 
 pub fn history<'a>(item: &'a Item, cfg: &'a Config) -> Element<'a, Message> {

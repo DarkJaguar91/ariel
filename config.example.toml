@@ -74,8 +74,9 @@ step = 5                # percent per press; never goes below 1%
 
 [osd]                   # volume/brightness popup on the focused output
 enabled = true
-position = "bottom"     # "top", "bottom" or "center"
-margin = 80             # distance from that screen edge
+position = "bar"        # "bar" (beside it, in the middle), or on the screen: "top",
+                        # "bottom" or "center"
+margin = 8              # distance from the bar, or from that screen edge
 width = 320
 height = 56
 timeout = 1500          # milliseconds before it hides
@@ -106,7 +107,8 @@ show_paused = false     # keep it (without bars) while paused
 [control_center]        # `ariel msg control-center [overview|notifications|media|wifi|bluetooth|sound|performance|battery]`, the
                         # bar button, or click the battery/performance widgets.
                         # Closes on Esc, on clicking a window, or on toggling again.
-position = "right"      # "left", "center" or "right"; opens on the bar's edge
+position = "right"      # "left", "center" or "right", on the bar's edge. Opened by
+                        # clicking a bar widget, it appears at that widget instead.
 width = 380             # content width; the tab rail adds 60
 
 [launcher]              # `ariel msg launcher` or the bar button. Type to search,

@@ -321,7 +321,7 @@ impl Default for Brightness {
 pub struct Osd {
     pub enabled: bool,
     pub position: OsdPosition,
-    /// Distance from the anchored screen edge.
+    /// Distance from the bar, or from the screen edge.
     pub margin: i32,
     pub width: u32,
     pub height: u32,
@@ -333,8 +333,8 @@ impl Default for Osd {
     fn default() -> Self {
         Self {
             enabled: true,
-            position: OsdPosition::Bottom,
-            margin: 80,
+            position: OsdPosition::Bar,
+            margin: 8,
             width: 320,
             height: 56,
             timeout: 1500,
@@ -345,6 +345,8 @@ impl Default for Osd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OsdPosition {
+    /// Next to the bar, in the middle.
+    Bar,
     Top,
     Bottom,
     Center,
@@ -406,6 +408,7 @@ impl NotificationPosition {
 #[serde(default, deny_unknown_fields)]
 pub struct ControlCenter {
     /// Horizontal placement; it opens on the bar's edge (top or bottom).
+    /// Opened from a bar widget, it appears at that widget instead.
     pub position: PanelPosition,
     pub width: u32,
 }

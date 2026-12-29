@@ -2,6 +2,7 @@
 //! the widgets themselves (`widgets/`). Other surfaces that grow widgets
 //! (lock screen, desktop) get their own `widgets/` folder, not this one.
 
+pub mod spot;
 pub mod widgets;
 
 use crate::app::{App, Message};
@@ -42,9 +43,12 @@ pub fn surface(output: &str, cfg: &Config) -> NewLayerShellSettings {
 pub fn view<'a>(app: &'a App, output: &'a str) -> Element<'a, Message> {
     let cfg = &app.config;
     let section = |kinds: &[Kind]| {
-        row(kinds.iter().filter_map(|kind| widget(app, *kind, output)))
-            .spacing(f32::from(cfg.bar.spacing))
-            .align_y(Alignment::Center)
+        row(kinds
+            .iter()
+            .filter_map(|kind| widget(app, *kind, output))
+            .map(|w| spot::spotted(w, output, Message::BarPressed).into()))
+        .spacing(f32::from(cfg.bar.spacing))
+        .align_y(Alignment::Center)
     };
 
     let mut right = section(&cfg.bar.right);

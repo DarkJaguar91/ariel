@@ -12,6 +12,8 @@ mod matching;
 
 use crate::app;
 use crate::config::Config;
+use crate::grow::{Grow, Origin};
+use crate::panel::Panel;
 use crate::services::apps::{self, App};
 use crate::theme;
 use history::History;
@@ -42,8 +44,7 @@ fn list_id() -> Id {
 
 #[derive(Default)]
 pub struct Launcher {
-    window: Option<window::Id>,
-    backdrop: Option<window::Id>,
+    panel: Panel,
     apps: Vec<App>,
     /// For matching, same order as `apps`.
     targets: Vec<Target>,
@@ -61,6 +62,8 @@ pub struct Launcher {
 pub enum Message {
     Toggle,
     Dismiss,
+    /// The panel has shrunk away; its surface can go.
+    Gone(window::Id),
     Opened(window::Id),
     Loaded(Vec<App>),
     Query(String),
@@ -72,29 +75,25 @@ pub enum Message {
 }
 
 impl Launcher {
-    pub fn window(&self) -> Option<window::Id> {
-        self.window
+    /// Whether `id` is the panel, open or on its way out.
+    pub fn owns(&self, id: window::Id) -> bool {
+        self.panel.owns(id)
     }
 
     pub fn backdrop(&self) -> Option<window::Id> {
-        self.backdrop
+        self.panel.backdrop()
     }
 
     pub fn is_open(&self) -> bool {
-        self.window.is_some()
+        self.panel.is_open()
     }
 
     pub fn closed(&mut self, id: window::Id) -> Task<app::Message> {
-        if self.window == Some(id) || self.backdrop == Some(id) {
-            if self.window == Some(id) {
-                self.window = None;
-            }
-            if self.backdrop == Some(id) {
-                self.backdrop = None;
-            }
-            return self.close();
+        if self.panel.closed(id) {
+            self.close()
+        } else {
+            Task::none()
         }
-        Task::none()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -123,8 +122,10 @@ impl Launcher {
             Message::Toggle if self.is_open() => return self.close(),
             Message::Toggle => return self.open(cfg, output),
             Message::Dismiss => return self.close(),
+            Message::Gone(id) if self.panel.is_closing(id) => return self.panel.remove().unwrap_or_else(Task::none),
+            Message::Gone(_) => {}
             // Focus the search box once the surface exists.
-            Message::Opened(id) if Some(id) == self.window => return operation::focus(input_id()),
+            Message::Opened(id) if Some(id) == self.panel.window() => return operation::focus(input_id()),
             Message::Opened(_) => {}
             Message::Loaded(apps) => {
                 self.targets = apps.iter().map(|a| Target::new(&a.name, &a.search)).collect();
@@ -165,9 +166,8 @@ impl Launcher {
     }
 
     fn open(&mut self, cfg: &Config, output: Option<&str>) -> Task<app::Message> {
-        let (panel, backdrop) = (window::Id::unique(), window::Id::unique());
-        self.window = Some(panel);
-        self.backdrop = Some(backdrop);
+        // Reopened before the last one was gone.
+        let last = self.panel.remove().unwrap_or_else(Task::none);
         self.query.clear();
         self.selected = 0;
         self.scroll = (0.0, 0.0);
@@ -176,22 +176,19 @@ impl Launcher {
         }
         // Show the previous list right away; the fresh scan replaces it.
         self.search();
+        let surfaces = self.panel.open(
+            crate::backdrop::surface(output, BACKDROP_NAMESPACE),
+            surface(output, cfg),
+        );
         Task::batch([
-            Task::done(app::Message::NewLayerShell {
-                settings: crate::backdrop::surface(output, BACKDROP_NAMESPACE),
-                id: backdrop,
-            }),
-            Task::done(app::Message::NewLayerShell {
-                settings: surface(output, cfg),
-                id: panel,
-            }),
+            last,
+            surfaces,
             Task::perform(apps::load(), |a| app::Message::Launcher(Message::Loaded(a))),
         ])
     }
 
     fn close(&mut self) -> Task<app::Message> {
-        let windows = [self.window.take(), self.backdrop.take()];
-        Task::batch(windows.into_iter().flatten().map(window::close))
+        self.panel.close(|id| app::Message::Launcher(Message::Gone(id)))
     }
 
     /// Rank apps against the query (or by frecency when it's empty).
@@ -233,7 +230,7 @@ impl Launcher {
         operation::scroll_to(list_id(), scrollable::AbsoluteOffset { x: 0.0, y })
     }
 
-    pub fn view<'a>(&'a self, cfg: &'a Config) -> Element<'a, Message> {
+    pub fn view<'a>(&'a self, id: window::Id, cfg: &'a Config) -> Element<'a, Message> {
         let search = text_input("Search apps", &self.query)
             .id(input_id())
             .on_input(Message::Query)
@@ -268,11 +265,13 @@ impl Launcher {
             .into()
         };
 
-        container(column![search, list].spacing(12))
+        let content = container(column![search, list].spacing(12))
             .padding(14)
             .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::panel(cfg))
+            .height(Length::Fill);
+        let style = theme::panel(cfg)(&theme::iced_theme(cfg));
+        Grow::new(content, Origin::Center, style)
+            .closing(self.panel.is_closing(id).then_some(Message::Gone(id)))
             .into()
     }
 

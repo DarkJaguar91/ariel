@@ -24,6 +24,7 @@ src/
 ├── theme.rs           config colours/font -> iced styling (label(), pill(), iced_theme())
 ├── bar/               the top bar
 │   ├── mod.rs         layer-shell surface settings + left/center/right layout
+│   ├── spot.rs        wraps every bar widget: reports a press's widget position (`Message::BarPressed`) before the widget's own message
 │   └── widgets/       one file per bar widget
 │       ├── mod.rs     Kind enum (widget names used in config)
 │       ├── clock.rs, workspaces.rs, launcher_button.rs
@@ -36,6 +37,8 @@ src/
 │   ├── mod.rs         Config structs, defaults, load(), path()
 │   ├── watch.rs       inotify watcher on the config DIRECTORY -> reload events
 │   └── color.rs       "#rrggbb[aa]" parser (+ tests)
+├── grow.rs            popups growing in and shrinking out: from an edge, a bar widget or the middle (own widget: redraws only its surface)
+├── panel.rs           surfaces of a keyboard panel (control center, launcher, clipboard): open, close with its way out, backdrop
 ├── backdrop.rs        invisible full-screen click catcher under popups
 ├── launcher/          app launcher (mod.rs) + ranking (matching.rs) + launch history/frecency (history.rs)
 ├── palette/           colours from the wallpaper: scheme.rs (picture → dark scheme), oklch.rs, umbriel_theme.rs (scheme → umbriel's `[colors]`), mod.rs (when to make and send it)
@@ -103,6 +106,9 @@ src/
 ### Surfaces
 - Every surface is transparent (`App::style`); each view paints its own background. That's how the OSD gets rounded corners.
 - Closing the control center on outside clicks: a transparent full-screen **backdrop** (overlay layer, `exclusive_zone -1`, created just before the panel so it stacks below it) closes it on any press, including on the bar. Its memory cost measured ~0.3 MB RSS. The panel is also `on_demand`, and any `Unfocused` (from any of our ids) or Esc closes it. iced_layershell attributes focus events to its "current surface", which a pointer press changes, so the id isn't reliable: bar widgets open on press, and the release then made the bar "current". **No other ariel surface may take keyboard focus** (bar, OSD, backdrop are `KeyboardInteractivity::None`).
+- The control center opens at the bar widget that was clicked (centred on it, kept on screen, on that bar's output) and at `control_center.position` from `ariel msg`. Bar clicks go through `App::open_from_bar`, commands through `App::open_tab`. The surface has its full size from the start and `Grow` uncovers it, so nothing resizes or reflows per frame. On close the backdrop and keyboard go at once and the panel shrinks (`Panel`); its tab's `leave` and `window::close` wait for `Gone`, with a timer as a net. Bars are top or bottom only; side bars would need `grow::frame`, `left_at` and `surface` extended.
+- Launcher and clipboard grow from the middle, notification popups from their screen edge, the OSD out of the bar's middle (`osd.position = "bar"`), all with `Grow`. For panels, `is_open()` is false while closing; use `owns(id)` to draw. The OSD grows back if shown again while shrinking.
+- A notification popup that ends moves to `leaving` (a copy) until it has shrunk; its surface only gets smaller after that. Its progress is a `Motion` kept in the popup, not in iced's tree: `keyed::Column` matches children by a guess that's wrong for appending, and moved the animation to another card.
 - xdg popups with a grab were considered for click-away, but a keybind-opened popup has no fresh input serial (the compositor dismisses it at once) and popups can't resize per tab.
 - Control center tabs: add a variant to `Tab` (name, title, icon, height), a file with state + `Message` + `update` + `view`, a `Message::<Tab>` wrapper, and an arm in `enter()` if it loads data on show. Each tab has its own height; switching sends `SizeChange`. Every status widget with a tab opens it on click (network, sound, performance, battery); keep that true for new tabs.
 - Popups that need state from bar widgets get it through getters (`sound.sink()`, `network.status()`, `bluetooth.state()`), not copies. Network/bluetooth backends run when the bar uses `control-center`, even if their widgets aren't in the bar.
@@ -229,9 +235,11 @@ Next:
 Ideas: popups via iced_layershell `NewPopUp`.
 
 ## Known bugs
+- Notification popups at a `bottom-*` position jump for a frame when the surface changes size: umbriel places it by the new size before the new buffer arrives. A full-height surface with an input region would avoid it.
 - Hotplug: the bar for a newly connected output can open on another output (seen with virtual outputs, 2026-12-28). `sync_bars` runs on umbriel's `outputs` event, sometimes before layershellev has the new `wl_output`'s name in `xdg_info_cache`; `OutputOption::OutputName` then resolves to `None` and the compositor picks.
 
 ## Unverified so far
+- Control center at the clicked widget, and growing: checked in a nested umbriel with virtual clicks (left, middle and right of the bar, top and bottom bar, a bar on an unfocused output). Not checked: the media widget itself, the real screen's scale. The first virtual click in a nested session is lost (older builds too), so click once before testing.
 - Gapless wallpaper changes: every frame checked in a nested umbriel at 2880×1800, scale 1.33 (pictures and videos, from the selector and from config edits, Enter pressed at once). Not checked: several outputs, slideshows, `contain` fit.
 - Wallpaper colours: checked in a nested umbriel (images, a video, own colours, turning each part off) and on a contact sheet of the owner's 62 wallpapers. Not checked: several outputs, the lock screen's colours, umbriel's tabs/title bars/overview by eye.
 - Media: checked in a nested session with mpv on a private PulseAudio: widget, tab, controls, seeking, two players, output switch. Web covers checked against a local server. On the real machine only reading PipeWire's monitor was checked (with parec). Not recorded as tried: Firefox, Spotify.
@@ -249,7 +257,8 @@ Ideas: popups via iced_layershell `NewPopUp`.
 - Charge limit slider and "Charge to 100% once" haven't been clicked (they write asusd's persistent setting).
 - Control center: opening/closing via `ariel msg`, the layout, and close-on-unfocus (window-focus action) are checked. Clicking tiles, dragging sliders, media buttons and Esc haven't been tested by hand.
 - umbriel keybinds still call `noctalia msg`; ariel's OSD has only been driven by running `ariel msg` by hand. Both shells show an OSD while both run.
-- OSD on a non-focused or second output, and `position = "top"/"center"`, not seen yet.
+- Launcher, clipboard, notification and OSD animations: checked in a nested umbriel with the bar at the top and bottom (typing, pasting into kitty, reopening mid-close). The OSD was checked with a notice only, not volume or brightness.
+- OSD on a non-focused or second output, and `position = "top"/"bottom"/"center"`, not seen since it animates.
 - Sound click-to-mute / scroll-volume and bluetooth click-to-toggle haven't been tested by hand (external volume/mute changes do show up live).
 - Wired, VPN, and "connecting" network states, and bluetooth with a connected device, haven't been seen live.
 - Clicking a workspace to switch hasn't been tested by hand.

@@ -1,9 +1,11 @@
 //! On-screen display for volume, brightness and short notices: a small overlay surface on
-//! the focused output that closes itself after `osd.timeout` ms. The surface
-//! only exists while it's visible.
+//! the focused output that closes itself after `osd.timeout` ms. It grows
+//! out of the bar's middle by default, and shrinks back. The surface only
+//! exists while it's visible.
 
 use crate::app;
-use crate::config::{Config, OsdPosition};
+use crate::config::{Config, OsdPosition, Position};
+use crate::grow::{self, Grow, Origin, Span};
 use crate::theme;
 use iced::widget::{container, progress_bar, row, text};
 use iced::window::{self, Id};
@@ -36,6 +38,8 @@ pub enum Content {
 #[derive(Default)]
 pub struct Osd {
     window: Option<Id>,
+    /// Shrinking; another show makes it grow again.
+    hiding: bool,
     content: Option<Content>,
     /// Bumped on every show; a hide timer only closes the surface if no
     /// show happened after it started.
@@ -45,6 +49,8 @@ pub struct Osd {
 #[derive(Debug, Clone)]
 pub enum Message {
     Hide(u64),
+    /// Shrunk away.
+    Gone(u64),
 }
 
 impl Osd {
@@ -60,6 +66,7 @@ impl Osd {
         }
         self.content = Some(content);
         self.generation += 1;
+        self.hiding = false;
 
         let mut tasks = Vec::new();
         if self.window.is_none() {
@@ -80,17 +87,23 @@ impl Osd {
 
     pub fn update(&mut self, message: Message) -> Task<app::Message> {
         match message {
-            Message::Hide(generation) if generation == self.generation => match self.window.take() {
-                Some(id) => window::close(id),
-                None => Task::none(),
-            },
-            Message::Hide(_) => Task::none(),
+            Message::Hide(generation) if generation == self.generation && self.window.is_some() => {
+                self.hiding = true;
+                // In case no frames are drawn, with the screen off, say.
+                Task::perform(grow::closed(), move |()| app::Message::Osd(Message::Gone(generation)))
+            }
+            Message::Gone(generation) if generation == self.generation && self.hiding => {
+                self.hiding = false;
+                self.window.take().map_or_else(Task::none, window::close)
+            }
+            Message::Hide(_) | Message::Gone(_) => Task::none(),
         }
     }
 
     pub fn closed(&mut self, id: Id) {
         if self.window == Some(id) {
             self.window = None;
+            self.hiding = false;
         }
     }
 
@@ -101,8 +114,7 @@ impl Osd {
         if let Content::Notice { icon, text: message } = content {
             let c = cfg.colors.clone();
             let size = cfg.font.size * 1.6;
-            let bg = c.background;
-            return container(
+            let content = container(
                 row![
                     text(icon).font(cfg.font()).size(size).color(c.accent),
                     theme::label(message, cfg)
@@ -111,13 +123,8 @@ impl Osd {
                 .align_y(Alignment::Center),
             )
             .padding([0, 20])
-            .center(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(bg)),
-                border: Border::default().rounded(14),
-                ..container::Style::default()
-            })
-            .into();
+            .center(Length::Fill);
+            return self.framed(content, cfg);
         }
         let (icon, value, dim) = match content {
             Content::Volume { muted: true, percent } => (MUTED, percent as f32, true),
@@ -149,8 +156,7 @@ impl Osd {
             .width(44)
             .align_x(iced::alignment::Horizontal::Right);
 
-        let bg = c.background;
-        container(
+        let content = container(
             row![
                 text(icon)
                     .font(cfg.font())
@@ -164,20 +170,44 @@ impl Osd {
         )
         .padding([0, 20])
         .center_y(Length::Fill)
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg)),
+        .width(Length::Fill);
+        self.framed(content, cfg)
+    }
+
+    fn framed<'a>(&self, content: impl Into<Element<'a, app::Message>>, cfg: &Config) -> Element<'a, app::Message> {
+        let style = container::Style {
+            background: Some(Background::Color(cfg.colors.background)),
             border: Border::default().rounded(14),
             ..container::Style::default()
-        })
-        .into()
+        };
+        // About as wide as the clock it comes out of.
+        let width = cfg.osd.width as f32;
+        let middle = Some(Span {
+            x: width / 3.0,
+            width: width / 3.0,
+        });
+        let origin = match cfg.osd.position {
+            OsdPosition::Bar => Origin::Edge(cfg.bar.position, middle),
+            OsdPosition::Top => Origin::Edge(Position::Top, middle),
+            OsdPosition::Bottom => Origin::Edge(Position::Bottom, middle),
+            OsdPosition::Center => Origin::Center,
+        };
+        let gone = app::Message::Osd(Message::Gone(self.generation));
+        Grow::new(content, origin, style)
+            .closing(self.hiding.then_some(gone))
+            .into()
     }
 }
 
 fn surface(output: Option<&str>, cfg: &Config) -> NewLayerShellSettings {
     let m = cfg.osd.margin;
-    let (anchor, margin) = match cfg.osd.position {
-        OsdPosition::Top => (Anchor::Top, (m, 0, 0, 0)),
+    let position = match (cfg.osd.position, cfg.bar.position) {
+        (OsdPosition::Bar, Position::Top) => OsdPosition::Top,
+        (OsdPosition::Bar, Position::Bottom) => OsdPosition::Bottom,
+        (other, _) => other,
+    };
+    let (anchor, margin) = match position {
+        OsdPosition::Top | OsdPosition::Bar => (Anchor::Top, (m, 0, 0, 0)),
         OsdPosition::Bottom => (Anchor::Bottom, (0, 0, m, 0)),
         OsdPosition::Center => (Anchor::empty(), (0, 0, 0, 0)),
     };
@@ -186,7 +216,8 @@ fn surface(output: Option<&str>, cfg: &Config) -> NewLayerShellSettings {
         layer: Layer::Overlay,
         anchor,
         margin: Some(margin),
-        exclusive_zone: Some(-1),
+        // 0: beside the bar; -1: measured from the screen's edge, over it.
+        exclusive_zone: Some(if cfg.osd.position == OsdPosition::Bar { 0 } else { -1 }),
         keyboard_interactivity: KeyboardInteractivity::None,
         events_transparent: true,
         output_option: match output {

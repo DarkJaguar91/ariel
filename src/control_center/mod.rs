@@ -3,6 +3,11 @@
 //! performance, battery. Each tab lives in its own file or folder; `ui.rs`
 //! has the shared pieces.
 //!
+//! Opened from a bar widget it appears at that widget, otherwise where
+//! `control_center.position` says. Either way it grows out of the bar, and
+//! shrinks back into it on close (`crate::grow`). While shrinking it counts as
+//! closed; only its surface is still there.
+//!
 //! The surface exists only while open, and resizes to each tab's height.
 //! Any click outside it closes it. Two things make that work:
 //! - A transparent, full-screen *backdrop* surface sits just under the
@@ -26,8 +31,11 @@ mod ui;
 pub use connections::Page;
 
 use crate::app;
+use crate::bar::spot::Spot;
 use crate::config::{Config, PanelPosition, Position};
+use crate::grow::{Grow, Origin, Span};
 use crate::notifications::{Message as Notify, Notifications};
+use crate::panel::Panel;
 use crate::services::bluetooth::Bluetooth;
 use crate::services::mpris::Player;
 use crate::services::network::{self, Status};
@@ -150,9 +158,9 @@ impl Tab {
 
 #[derive(Default)]
 pub struct ControlCenter {
-    window: Option<Id>,
-    /// Full-screen click catcher under the panel (see the module docs).
-    backdrop: Option<Id>,
+    panel: Panel,
+    /// The bar widget it grows from, if one opened it.
+    from: Option<Span>,
     tab: Tab,
     /// Last Connections page shown, for the rail button.
     last_page: Page,
@@ -184,13 +192,16 @@ pub struct Context<'a> {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// Open on `tab`; if already showing that tab, close.
-    Open(Tab),
+    /// Open on `tab`, at that bar widget if given; if already showing that
+    /// tab, close.
+    Open(Tab, Option<Spot>),
     /// Open on the overview, or close if open.
-    Toggle,
+    Toggle(Option<Spot>),
     Select(Tab),
     /// Clicked outside, lost focus, or Esc.
     Dismiss,
+    /// The panel has shrunk away; its surface can go.
+    Gone(Id),
     Profiles(Option<Profiles>),
     Volume(f32),
     VolumeReleased,
@@ -215,7 +226,7 @@ pub enum Message {
 
 impl ControlCenter {
     pub fn is_open(&self) -> bool {
-        self.window.is_some()
+        self.panel.is_open()
     }
 
     /// Whether `tab` is on screen.
@@ -223,12 +234,13 @@ impl ControlCenter {
         self.is_open() && self.tab == tab
     }
 
-    pub fn window(&self) -> Option<Id> {
-        self.window
+    /// Whether `id` is the panel, open or on its way out.
+    pub fn owns(&self, id: Id) -> bool {
+        self.panel.owns(id)
     }
 
     pub fn backdrop(&self) -> Option<Id> {
-        self.backdrop
+        self.panel.backdrop()
     }
 
     /// Keep the slider in step when brightness changes through `ariel msg`.
@@ -241,15 +253,12 @@ impl ControlCenter {
     /// A window closed. If it was the panel or its backdrop (say, the
     /// output went away), close the other half too.
     pub fn closed(&mut self, id: Id) -> Task<app::Message> {
-        if self.window == Some(id) {
-            self.window = None;
-            return self.close();
+        let ours = self.panel.owns(id);
+        if !self.panel.closed(id) {
+            return Task::none();
         }
-        if self.backdrop == Some(id) {
-            self.backdrop = None;
-            return self.close();
-        }
-        Task::none()
+        let leave = if ours { self.leave(self.tab) } else { Task::none() };
+        Task::batch([self.close(), leave])
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -280,7 +289,8 @@ impl ControlCenter {
         Subscription::batch(subs)
     }
 
-    /// `output` is where to open (the focused output), if known.
+    /// `output` is where to open (the focused output), if known; a pressed
+    /// bar widget's own output comes first.
     pub fn update(
         &mut self,
         message: Message,
@@ -290,13 +300,15 @@ impl ControlCenter {
     ) -> Task<app::Message> {
         let done = |task: Task<Message>| task.map(app::Message::ControlCenter);
         match message {
-            Message::Toggle if self.is_open() => return self.close(),
-            Message::Toggle => return self.open(Tab::Overview, cfg, output, players),
-            Message::Open(tab) if self.is_open() && self.tab == tab => return self.close(),
-            Message::Open(tab) if self.is_open() => return self.select(tab, cfg, players),
-            Message::Open(tab) => return self.open(tab, cfg, output, players),
+            Message::Toggle(_) if self.is_open() => return self.close(),
+            Message::Toggle(spot) => return self.open(Tab::Overview, spot, cfg, output, players),
+            Message::Open(tab, _) if self.is_open() && self.tab == tab => return self.close(),
+            Message::Open(tab, _) if self.is_open() => return self.select(tab, cfg, players),
+            Message::Open(tab, spot) => return self.open(tab, spot, cfg, output, players),
             Message::Select(tab) => return self.select(tab, cfg, players),
             Message::Dismiss => return self.close(),
+            Message::Gone(id) if self.panel.is_closing(id) => return self.finish(),
+            Message::Gone(_) => {}
             Message::Profiles(p) => self.profiles = p,
             Message::Volume(v) => {
                 self.volume_drag = Some(v);
@@ -331,39 +343,52 @@ impl ControlCenter {
         Task::none()
     }
 
-    fn open(&mut self, tab: Tab, cfg: &Config, output: Option<&str>, players: &[Player]) -> Task<app::Message> {
-        let (panel, backdrop) = (Id::unique(), Id::unique());
-        self.window = Some(panel);
-        self.backdrop = Some(backdrop);
+    fn open(
+        &mut self,
+        tab: Tab,
+        spot: Option<Spot>,
+        cfg: &Config,
+        output: Option<&str>,
+        players: &[Player],
+    ) -> Task<app::Message> {
+        let output = spot.as_ref().map(|s| s.output.as_str()).or(output);
+        let left = spot.as_ref().map(|s| left_at(s, size(cfg, tab).0));
+        self.from = spot.as_ref().zip(left).map(|(s, left)| Span {
+            x: s.x - left as f32,
+            width: s.width,
+        });
+        // Reopened before the last one was gone.
+        let finish = self.finish();
         self.has_battery = crate::services::battery::present();
         self.brightness = brightness::get(cfg.brightness.device.as_deref()).ok();
         let tab = self.available(tab);
         self.tab = tab;
-        // Backdrop first: on the same layer, later surfaces stack on top.
-        Task::batch([
-            Task::done(app::Message::NewLayerShell {
-                settings: crate::backdrop::surface(output, BACKDROP_NAMESPACE),
-                id: backdrop,
-            }),
-            Task::done(app::Message::NewLayerShell {
-                settings: surface(output, cfg, tab),
-                id: panel,
-            }),
-            self.enter(tab, players),
-        ])
+        let surfaces = self.panel.open(
+            crate::backdrop::surface(output, BACKDROP_NAMESPACE),
+            surface(output, cfg, tab, left),
+        );
+        Task::batch([finish, surfaces, self.enter(tab, players)])
     }
 
-    /// Close the panel and backdrop (whichever are still open).
     fn close(&mut self) -> Task<app::Message> {
         self.volume_drag = None;
-        let leave = self.leave(self.tab);
-        let windows = [self.window.take(), self.backdrop.take()];
-        Task::batch(windows.into_iter().flatten().map(window::close).chain([leave]))
+        self.panel.close(|id| app::Message::ControlCenter(Message::Gone(id)))
+    }
+
+    /// Remove the panel that was closing, if there is one. Its tab stays as
+    /// it was until now, so it doesn't empty while still in view.
+    fn finish(&mut self) -> Task<app::Message> {
+        match self.panel.remove() {
+            Some(task) => Task::batch([task, self.leave(self.tab)]),
+            None => Task::none(),
+        }
     }
 
     fn select(&mut self, tab: Tab, cfg: &Config, players: &[Player]) -> Task<app::Message> {
         let tab = self.available(tab);
-        let Some(id) = self.window else { return Task::none() };
+        let Some(id) = self.panel.window() else {
+            return Task::none();
+        };
         if tab == self.tab {
             return Task::none();
         }
@@ -435,7 +460,7 @@ impl ControlCenter {
             .map(|m| app::Message::ControlCenter(Message::Media(m)))
     }
 
-    pub fn view<'a>(&'a self, ctx: Context<'a>) -> Element<'a, Message> {
+    pub fn view<'a>(&'a self, id: Id, ctx: Context<'a>) -> Element<'a, Message> {
         let cfg = ctx.cfg;
         let tabs = Tab::ALL.into_iter().filter(|t| *t != Tab::Battery || self.has_battery);
         let rail = Column::with_children(tabs.map(|tab| {
@@ -470,7 +495,7 @@ impl ControlCenter {
             Tab::Battery => self.battery.view(cfg, self.profiles.as_ref()),
         };
 
-        container(
+        let content = container(
             row![
                 rail,
                 Column::new()
@@ -483,9 +508,11 @@ impl ControlCenter {
         )
         .padding(14)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .style(theme::panel(cfg))
-        .into()
+        .height(Length::Fill);
+        let style = theme::panel(cfg)(&theme::iced_theme(cfg));
+        Grow::new(content, Origin::Edge(cfg.bar.position, self.from), style)
+            .closing(self.panel.is_closing(id).then_some(Message::Gone(id)))
+            .into()
     }
 }
 
@@ -498,21 +525,30 @@ fn size(cfg: &Config, tab: Tab) -> (u32, u32) {
     (cfg.control_center.width + RAIL, tab.height())
 }
 
-fn surface(output: Option<&str>, cfg: &Config, tab: Tab) -> NewLayerShellSettings {
+/// Left margin that centres a panel this wide on `spot`, kept on screen.
+fn left_at(spot: &Spot, width: u32) -> i32 {
+    let centred = spot.x + (spot.width - width as f32) / 2.0;
+    let last = spot.bar_width - width as f32 - GAP as f32;
+    centred.min(last).max(GAP as f32).round() as i32
+}
+
+/// `left`: distance from the left edge, instead of the configured position.
+fn surface(output: Option<&str>, cfg: &Config, tab: Tab, left: Option<i32>) -> NewLayerShellSettings {
     let vertical = match cfg.bar.position {
         Position::Top => Anchor::Top,
         Position::Bottom => Anchor::Bottom,
     };
-    let horizontal = match cfg.control_center.position {
-        PanelPosition::Left => Anchor::Left,
-        PanelPosition::Right => Anchor::Right,
-        PanelPosition::Center => Anchor::empty(),
+    let horizontal = match (left, cfg.control_center.position) {
+        (Some(_), _) | (None, PanelPosition::Left) => Anchor::Left,
+        (None, PanelPosition::Right) => Anchor::Right,
+        (None, PanelPosition::Center) => Anchor::empty(),
     };
     NewLayerShellSettings {
         size: Some(size(cfg, tab)),
         layer: Layer::Overlay,
         anchor: vertical | horizontal,
-        margin: Some((GAP, GAP, GAP, GAP)),
+        // Top, right, bottom, left.
+        margin: Some((GAP, GAP, GAP, left.unwrap_or(GAP))),
         // 0: stay clear of the bars' exclusive zones without reserving space.
         exclusive_zone: Some(0),
         keyboard_interactivity: KeyboardInteractivity::OnDemand,
@@ -527,7 +563,24 @@ fn surface(output: Option<&str>, cfg: &Config, tab: Tab) -> NewLayerShellSetting
 
 #[cfg(test)]
 mod tests {
-    use super::Tab;
+    use super::{Tab, left_at};
+    use crate::bar::spot::Spot;
+
+    #[test]
+    fn opens_centred_on_the_widget_but_on_screen() {
+        let at = |x, width| {
+            let spot = Spot {
+                output: "TEST".into(),
+                x,
+                width,
+                bar_width: 1920.0,
+            };
+            left_at(&spot, 440)
+        };
+        assert_eq!(at(940.0, 40.0), 740);
+        assert_eq!(at(4.0, 30.0), 8);
+        assert_eq!(at(1890.0, 20.0), 1920 - 440 - 8);
+    }
 
     #[test]
     fn tab_names_round_trip() {

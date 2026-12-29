@@ -1,6 +1,7 @@
 //! Top-level state: owns the config, the widgets and one bar surface per output.
 
 use crate::bar;
+use crate::bar::spot::Spot;
 use crate::bar::widgets::{
     Kind, battery, bluetooth, clock, control_center as cc_button, launcher_button, media, network,
     notifications as notifications_widget, performance, recording as recording_widget, sound, workspaces,
@@ -36,6 +37,8 @@ pub struct App {
     pub config_error: Option<String>,
     /// Bar surface for each output, by window id.
     bars: HashMap<Id, String>,
+    /// Bar widget last pressed. What it opens takes it, to appear there.
+    pressed: Option<Spot>,
     pub clock: clock::Clock,
     pub workspaces: workspaces::Workspaces,
     pub battery: battery::BatteryWidget,
@@ -67,6 +70,8 @@ pub enum Message {
     Config(config::watch::Event),
     Umbriel(umbriel::Event),
     WindowClosed(Id),
+    /// A press on a bar widget, sent ahead of the widget's own message.
+    BarPressed(Spot),
     Clock(clock::Message),
     Workspaces(workspaces::Message),
     Battery(battery::Message),
@@ -104,6 +109,7 @@ impl App {
             config,
             config_error,
             bars: HashMap::new(),
+            pressed: None,
             clock: clock::Clock::new(),
             workspaces: workspaces::Workspaces::new(),
             battery: battery::BatteryWidget::new(),
@@ -226,17 +232,21 @@ impl App {
                     self.wallpaper_selector.closed(id),
                 ])
             }
+            Message::BarPressed(spot) => {
+                self.pressed = Some(spot);
+                Task::none()
+            }
             Message::Clock(msg) => {
                 self.clock.update(msg);
                 Task::none()
             }
             Message::Workspaces(msg) => self.workspaces.update(msg).map(Message::Workspaces),
-            Message::Battery(battery::Message::Clicked) => self.open_tab(control_center::Tab::Battery),
+            Message::Battery(battery::Message::Clicked) => self.open_from_bar(control_center::Tab::Battery),
             Message::Battery(msg) => {
                 self.battery.update(msg);
                 Task::none()
             }
-            Message::Sound(sound::Message::OpenTab) => self.open_tab(control_center::Tab::Sound),
+            Message::Sound(sound::Message::OpenTab) => self.open_from_bar(control_center::Tab::Sound),
             Message::Sound(msg) => {
                 let before = self.sound.output().cloned();
                 self.sound.update(msg, &self.config);
@@ -249,25 +259,25 @@ impl App {
                 }
             }
             Message::Network(network::Message::Clicked) => {
-                self.open_tab(control_center::Tab::Connections(control_center::Page::Wifi))
+                self.open_from_bar(control_center::Tab::Connections(control_center::Page::Wifi))
             }
             Message::Network(msg) => {
                 self.network.update(msg);
                 Task::none()
             }
             Message::Bluetooth(bluetooth::Message::Clicked) => {
-                self.open_tab(control_center::Tab::Connections(control_center::Page::Bluetooth))
+                self.open_from_bar(control_center::Tab::Connections(control_center::Page::Bluetooth))
             }
             Message::Bluetooth(msg) => {
                 self.bluetooth.update(msg);
                 Task::none()
             }
-            Message::Performance(performance::Message::Clicked) => self.open_tab(control_center::Tab::Performance),
+            Message::Performance(performance::Message::Clicked) => self.open_from_bar(control_center::Tab::Performance),
             Message::Performance(msg) => {
                 self.performance.update(msg, &self.config);
                 Task::none()
             }
-            Message::Media(media::Message::Clicked) => self.open_tab(control_center::Tab::Media),
+            Message::Media(media::Message::Clicked) => self.open_from_bar(control_center::Tab::Media),
             Message::Media(msg) => {
                 let changed = matches!(msg, media::Message::Updated(_));
                 let task = self.media.update(msg).map(Message::Media);
@@ -292,7 +302,8 @@ impl App {
             }
             Message::Osd(msg) => self.osd.update(msg),
             Message::ControlCenterButton(cc_button::Message::Toggle) => {
-                self.update(Message::ControlCenter(control_center::Message::Toggle))
+                let spot = self.pressed.take();
+                self.update(Message::ControlCenter(control_center::Message::Toggle(spot)))
             }
             Message::LauncherButton(launcher_button::Message::Toggle) => {
                 self.update(Message::Launcher(launcher::Message::Toggle))
@@ -356,7 +367,7 @@ impl App {
                 self.notifications.update(msg, &self.config, output, tab_open)
             }
             Message::NotificationsWidget(notifications_widget::Message::Clicked) => {
-                self.open_tab(control_center::Tab::Notifications)
+                self.open_from_bar(control_center::Tab::Notifications)
             }
             Message::NotificationsWidget(notifications_widget::Message::ToggleDnd) => {
                 self.update(Message::Notifications(notifications::Message::ToggleDnd))
@@ -382,7 +393,9 @@ impl App {
             Command::VolumeMute => sound_service::toggle_mute(sound_service::Target::DefaultOutput),
             Command::BrightnessUp => return brightness(i32::from(self.config.brightness.step)),
             Command::BrightnessDown => return brightness(-i32::from(self.config.brightness.step)),
-            Command::ControlCenter => return self.update(Message::ControlCenter(control_center::Message::Toggle)),
+            Command::ControlCenter => {
+                return self.update(Message::ControlCenter(control_center::Message::Toggle(None)));
+            }
             Command::OpenControlCenter(tab) => return self.open_tab(tab),
             // Both take the keyboard, so only one is open at a time.
             Command::Launcher => {
@@ -440,8 +453,15 @@ impl App {
         self.show_volume()
     }
 
+    /// Open the control center where it goes by default.
     fn open_tab(&mut self, tab: control_center::Tab) -> Task<Message> {
-        self.update(Message::ControlCenter(control_center::Message::Open(tab)))
+        self.update(Message::ControlCenter(control_center::Message::Open(tab, None)))
+    }
+
+    /// Open the control center at the bar widget that was just pressed.
+    fn open_from_bar(&mut self, tab: control_center::Tab) -> Task<Message> {
+        let spot = self.pressed.take();
+        self.update(Message::ControlCenter(control_center::Message::Open(tab, spot)))
     }
 
     fn media(&self, action: mpris::Action) -> Task<Message> {
@@ -562,29 +582,32 @@ impl App {
         if self.launcher.backdrop() == Some(id) {
             return crate::backdrop::view(Message::Launcher(launcher::Message::Dismiss));
         }
-        if self.launcher.window() == Some(id) {
-            return self.launcher.view(&self.config).map(Message::Launcher);
+        if self.launcher.owns(id) {
+            return self.launcher.view(id, &self.config).map(Message::Launcher);
         }
         if self.clipboard.backdrop() == Some(id) {
             return crate::backdrop::view(Message::Clipboard(clipboard::Message::Dismiss));
         }
-        if self.clipboard.window() == Some(id) {
-            return self.clipboard.view(&self.config).map(Message::Clipboard);
+        if self.clipboard.owns(id) {
+            return self.clipboard.view(id, &self.config).map(Message::Clipboard);
         }
         if self.control_center.backdrop() == Some(id) {
             return control_center::backdrop_view().map(Message::ControlCenter);
         }
-        if self.control_center.window() == Some(id) {
+        if self.control_center.owns(id) {
             return self
                 .control_center
-                .view(control_center::Context {
-                    cfg: &self.config,
-                    audio: self.sound.audio(),
-                    net: self.network.status(),
-                    bt: self.bluetooth.state(),
-                    notifications: &self.notifications,
-                    players: self.media.players(),
-                })
+                .view(
+                    id,
+                    control_center::Context {
+                        cfg: &self.config,
+                        audio: self.sound.audio(),
+                        net: self.network.status(),
+                        bt: self.bluetooth.state(),
+                        notifications: &self.notifications,
+                        players: self.media.players(),
+                    },
+                )
                 .map(Message::ControlCenter);
         }
         match self.bars.get(&id) {

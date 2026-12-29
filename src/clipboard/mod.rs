@@ -9,6 +9,8 @@ mod history;
 
 use crate::app;
 use crate::config::Config;
+use crate::grow::{Grow, Origin};
+use crate::panel::Panel;
 use crate::services::clipboard::{self as service, Content};
 use crate::services::paste::{self, Shortcut};
 use crate::services::thumbnail::{self, Pixels};
@@ -46,8 +48,7 @@ fn list_id() -> Id {
 
 #[derive(Default)]
 pub struct Clipboard {
-    window: Option<window::Id>,
-    backdrop: Option<window::Id>,
+    panel: Panel,
     history: History,
     query: String,
     /// Entry ids that match, newest first.
@@ -65,6 +66,8 @@ pub enum Message {
     Thumbnail(u64, Option<Pixels>),
     Toggle,
     Dismiss,
+    /// The panel has shrunk away; its surface can go.
+    Gone(window::Id),
     Target(Option<Window>),
     Pasted(Result<(), String>),
     Opened(window::Id),
@@ -79,21 +82,25 @@ pub enum Message {
 }
 
 impl Clipboard {
-    pub fn window(&self) -> Option<window::Id> {
-        self.window
+    /// Whether `id` is the panel, open or on its way out.
+    pub fn owns(&self, id: window::Id) -> bool {
+        self.panel.owns(id)
     }
 
     pub fn backdrop(&self) -> Option<window::Id> {
-        self.backdrop
+        self.panel.backdrop()
     }
 
     pub fn is_open(&self) -> bool {
-        self.window.is_some()
+        self.panel.is_open()
     }
 
     pub fn closed(&mut self, id: window::Id) -> Task<app::Message> {
-        let ours = self.window.take_if(|w| *w == id).is_some() || self.backdrop.take_if(|w| *w == id).is_some();
-        if ours { self.close() } else { Task::none() }
+        if self.panel.closed(id) {
+            self.close()
+        } else {
+            Task::none()
+        }
     }
 
     pub fn subscription(&self, cfg: &Config) -> Subscription<Message> {
@@ -135,11 +142,13 @@ impl Clipboard {
             Message::Toggle if self.is_open() => return self.close(),
             Message::Toggle => return self.open(cfg, output),
             Message::Dismiss => return self.close(),
+            Message::Gone(id) if self.panel.is_closing(id) => return self.panel.remove().unwrap_or_else(Task::none),
+            Message::Gone(_) => {}
             Message::Target(window) => self.target = window,
             Message::Pasted(Ok(())) => {}
             Message::Pasted(Err(e)) => eprintln!("ariel: not pasted: {e}"),
             // Focus the search box once the surface exists.
-            Message::Opened(id) if Some(id) == self.window => return operation::focus(input_id()),
+            Message::Opened(id) if Some(id) == self.panel.window() => return operation::focus(input_id()),
             Message::Opened(_) => {}
             Message::Query(q) => {
                 self.query = q;
@@ -230,32 +239,28 @@ impl Clipboard {
     }
 
     fn open(&mut self, cfg: &Config, output: Option<&str>) -> Task<app::Message> {
-        let (panel, backdrop) = (window::Id::unique(), window::Id::unique());
-        self.window = Some(panel);
-        self.backdrop = Some(backdrop);
+        // Reopened before the last one was gone.
+        let last = self.panel.remove().unwrap_or_else(Task::none);
         self.query.clear();
         self.selected = 0;
         self.scroll = (0.0, 0.0);
         self.target = None;
         self.search();
+        let surfaces = self.panel.open(
+            crate::backdrop::surface(output, BACKDROP_NAMESPACE),
+            surface(output, cfg),
+        );
         Task::batch([
             Task::perform(umbriel::focused_window(), |w| {
                 app::Message::Clipboard(Message::Target(w.ok().flatten()))
             }),
-            Task::done(app::Message::NewLayerShell {
-                settings: crate::backdrop::surface(output, BACKDROP_NAMESPACE),
-                id: backdrop,
-            }),
-            Task::done(app::Message::NewLayerShell {
-                settings: surface(output, cfg),
-                id: panel,
-            }),
+            last,
+            surfaces,
         ])
     }
 
     fn close(&mut self) -> Task<app::Message> {
-        let windows = [self.window.take(), self.backdrop.take()];
-        Task::batch(windows.into_iter().flatten().map(window::close))
+        self.panel.close(|id| app::Message::Clipboard(Message::Gone(id)))
     }
 
     fn entries(&self) -> impl Iterator<Item = &Entry> {
@@ -282,7 +287,7 @@ impl Clipboard {
         operation::scroll_to(list_id(), scrollable::AbsoluteOffset { x: 0.0, y })
     }
 
-    pub fn view<'a>(&'a self, cfg: &'a Config) -> Element<'a, Message> {
+    pub fn view<'a>(&'a self, id: window::Id, cfg: &'a Config) -> Element<'a, Message> {
         let search = text_input("Search clipboard", &self.query)
             .id(input_id())
             .on_input(Message::Query)
@@ -333,11 +338,10 @@ impl Clipboard {
                 .on_press(Message::Clear);
             page = page.push(row![hint, Space::new().width(Length::Fill), clear].align_y(Alignment::Center));
         }
-        container(page)
-            .padding(14)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::panel(cfg))
+        let content = container(page).padding(14).width(Length::Fill).height(Length::Fill);
+        let style = theme::panel(cfg)(&theme::iced_theme(cfg));
+        Grow::new(content, Origin::Center, style)
+            .closing(self.panel.is_closing(id).then_some(Message::Gone(id)))
             .into()
     }
 }
