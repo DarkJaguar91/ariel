@@ -104,12 +104,14 @@ width = 640
 height = 520
 
 [clipboard]             # `ariel msg clipboard`: search what you've copied (text,
-                        # images, files). Enter or click puts it back on the
-                        # clipboard, Shift+Delete forgets it, `clipboard-clear`
+                        # images, files). Enter or click pastes it into
+                        # the window you came from, Shift+Delete forgets it, `clipboard-clear`
                         # forgets everything. Kept in memory only, never on disk;
                         # copies a password manager marks as secret are skipped.
 enabled = true
 history = 100           # how many copies to keep
+paste = true            # false: only put it back on the clipboard
+terminals = []          # more app ids that paste with Ctrl+Shift+V (common ones are known)
 width = 640
 height = 520
 

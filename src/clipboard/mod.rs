@@ -1,6 +1,6 @@
 //! Clipboard history: `ariel msg clipboard` opens a searchable list of
-//! what's been copied; Enter or a click puts an entry back on the
-//! clipboard. Works and looks like the launcher.
+//! what's been copied; Enter or a click pastes an entry into the window that
+//! was focused before. Works and looks like the launcher.
 //!
 //! `services::clipboard` watches and sets the clipboard, `history.rs`
 //! keeps the entries.
@@ -10,7 +10,9 @@ mod history;
 use crate::app;
 use crate::config::Config;
 use crate::services::clipboard::{self as service, Content};
+use crate::services::paste::{self, Shortcut};
 use crate::services::thumbnail::{self, Pixels};
+use crate::services::umbriel::{self, Window};
 use crate::theme;
 use history::{Entry, History};
 use iced::keyboard::{self, key};
@@ -53,6 +55,8 @@ pub struct Clipboard {
     selected: usize,
     /// List scroll position and visible height, to keep the selection in view.
     scroll: (f32, f32),
+    /// Where to paste: the window focused when the picker opened.
+    target: Option<Window>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,10 +65,12 @@ pub enum Message {
     Thumbnail(u64, Option<Pixels>),
     Toggle,
     Dismiss,
+    Target(Option<Window>),
+    Pasted(Result<(), String>),
     Opened(window::Id),
     Query(String),
     Move(i32),
-    /// Put this entry, or the selected one, back on the clipboard.
+    /// Paste this entry, or the selected one.
     Activate(Option<u64>),
     /// Forget this entry, or the selected one.
     Remove(Option<u64>),
@@ -129,6 +135,9 @@ impl Clipboard {
             Message::Toggle if self.is_open() => return self.close(),
             Message::Toggle => return self.open(cfg, output),
             Message::Dismiss => return self.close(),
+            Message::Target(window) => self.target = window,
+            Message::Pasted(Ok(())) => {}
+            Message::Pasted(Err(e)) => eprintln!("ariel: not pasted: {e}"),
             // Focus the search box once the surface exists.
             Message::Opened(id) if Some(id) == self.window => return operation::focus(input_id()),
             Message::Opened(_) => {}
@@ -149,11 +158,21 @@ impl Clipboard {
                     return Task::none();
                 };
                 let id = entry.id;
-                match service::copy(entry.content.clone()) {
-                    Ok(()) => self.history.touch(id),
-                    Err(e) => eprintln!("ariel: clipboard: {e}"),
+                let image = matches!(entry.content, Content::Image { .. });
+                if let Err(e) = service::copy(entry.content.clone()) {
+                    eprintln!("ariel: clipboard: {e}");
+                    return self.close();
                 }
-                return self.close();
+                self.history.touch(id);
+                let paste = match self.target.take().filter(|_| cfg.clipboard.paste) {
+                    Some(window) => {
+                        let shortcut = Shortcut::for_window(&window, image, &cfg.clipboard.terminals);
+                        // Waits for the picker to be gone.
+                        wrap(Task::perform(paste::into(window, shortcut), Message::Pasted))
+                    }
+                    None => Task::none(),
+                };
+                return Task::batch([self.close(), paste]);
             }
             Message::Remove(id) => {
                 if let Some(id) = id.or_else(|| self.selected()) {
@@ -217,8 +236,12 @@ impl Clipboard {
         self.query.clear();
         self.selected = 0;
         self.scroll = (0.0, 0.0);
+        self.target = None;
         self.search();
         Task::batch([
+            Task::perform(umbriel::focused_window(), |w| {
+                app::Message::Clipboard(Message::Target(w.ok().flatten()))
+            }),
             Task::done(app::Message::NewLayerShell {
                 settings: crate::backdrop::surface(output, BACKDROP_NAMESPACE),
                 id: backdrop,
@@ -296,7 +319,12 @@ impl Clipboard {
 
         let mut page = column![search, list].spacing(12);
         if !self.history.is_empty() {
-            let hint = theme::label("Enter copies · Shift+Delete removes", cfg)
+            let hint = if cfg.clipboard.paste {
+                "Enter pastes · Shift+Delete removes"
+            } else {
+                "Enter copies · Shift+Delete removes"
+            };
+            let hint = theme::label(hint, cfg)
                 .size(cfg.font.size * 0.85)
                 .color(cfg.colors.muted);
             let clear = button(theme::label("Clear all", cfg))

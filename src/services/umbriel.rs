@@ -114,6 +114,32 @@ pub async fn switch_workspace(index: u32, output: String) -> Result<(), String> 
     .map(|_| ())
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct Window {
+    pub id: String,
+    #[serde(default)]
+    pub app_id: String,
+    #[serde(default)]
+    pub pid: i32,
+    /// Has the keyboard right now. False while a popup holds it.
+    #[serde(default)]
+    pub focused: bool,
+}
+
+/// The window actions apply to: the focused one, or while a popup has the
+/// keyboard, the one that had it before. `None` on an empty workspace.
+pub async fn focused_window() -> Result<Option<Window>, String> {
+    let reply = request(json!({"cmd": "focused-window"})).await?;
+    // Anything without a window id means there's none.
+    Ok(serde_json::from_value(reply).ok().filter(|w: &Window| !w.id.is_empty()))
+}
+
+pub async fn focus_window(id: &str) -> Result<(), String> {
+    request(json!({"cmd": "action", "action": "window-focus", "window": id}))
+        .await
+        .map(|_| ())
+}
+
 /// How long umbriel gets to start the token helper.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(1);
 

@@ -76,6 +76,7 @@ src/
 │   ├── brightness.rs  /sys/class/backlight read, logind SetBrightness write
 │   ├── wifi.rs        NetworkManager wifi: APs (deduped by SSID), saved profiles, connect/disconnect/forget/scan; runs only while the tab is open
 │   ├── clipboard.rs   ext-data-control-v1 on its own wayland connection (thread): reads copies, sets the clipboard
+│   ├── paste.rs       presses the paste shortcut in a given window (virtual keyboard, short-lived connection)
 │   ├── thumbnail.rs   small versions of other apps' pictures; big ones decoded in a child (`ariel __thumbnail`)
 │   ├── notifications/ org.freedesktop.Notifications server: mod.rs (calls, signals, ids), text.rs (strip markup), icon.rs (pictures, scaled to ≤96 px)
 │   ├── sound.rs       PulseAudio: outputs, inputs, app streams as one `Audio` snapshot (libpulse, own thread)
@@ -138,6 +139,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Never on disk, by design: no history file, and ariel serves the clipboard itself instead of `wl-copy`, which writes to a temporary file. `Content`'s `Debug` prints only sizes, so logs stay clean. Quitting ariel drops the history and whatever it was serving.
 - Copies offering `x-kde-passwordManagerHint` are skipped (`wl-copy --sensitive` sets it, for tests). Our own offers carry `application/x-ariel-clipboard` and are skipped too: reading one back would deadlock, since the reading thread also serves it.
 - One type is kept per copy: files, else text, else an image. Rich text (HTML) comes back as plain text.
+- Choosing an entry pastes it: `focused-window` (asked when the picker opens) still names the window that had the keyboard; after closing, `paste::into` waits until that window reports `focused`, asking umbriel to focus it if another got it, and presses nothing if that fails. Terminals (by app id or process name) get Ctrl+Shift+V, except for images.
 - Limits: text 1 MiB, images 16 MiB each, 48 MiB in total.
 
 ## Gotchas
@@ -206,7 +208,7 @@ Ideas: follow umbriel's `theme` event for colours. Popups via iced_layershell `N
 - Hotplug: the bar for a newly connected output can open on another output (seen with virtual outputs, 2026-12-28). `sync_bars` runs on umbriel's `outputs` event, sometimes before layershellev has the new `wl_output`'s name in `xdg_info_cache`; `OutputOption::OutputName` then resolves to `None` and the compositor picks.
 
 ## Unverified so far
-- Clipboard: tried by the owner on the real screen ("looks good"). Also checked in a nested umbriel with wl-copy/wl-paste and `wtype` keys: text, images, files, secrets skipped, search, Enter/arrows/Esc/Shift+Delete, clicks, limits. Not checked: real apps (browser images, file managers, KeePassXC/Bitwarden), X11 apps.
+- Clipboard: picker tried by the owner on the real screen ("looks good"). Auto-paste confirmed by the owner, and checked in a nested umbriel with kitty and a GTK entry (Enter, click, pointer over another window, target closed); which apps the owner tried isn't recorded, so browsers, Electron and X11 apps may be untested. Also checked in a nested umbriel with wl-copy/wl-paste and `wtype` keys: text, images, files, secrets skipped, search, Enter/arrows/Esc/Shift+Delete, clicks, limits. Not checked: real apps (browser images, file managers, KeePassXC/Bitwarden), X11 apps.
 - Notifications: checked in a nested umbriel with virtual clicks: timeouts, hover, replace, dismiss, default/button actions, tokens sent, do not disturb, history tab, name hand-over, output removal, positions. Not checked: real apps (browser, chat, Electron), whether a token really focuses the app's window, middle-click on the bell, clicks inside the history tab, the real screen's scale.
 - Lock screen: confirmed by the owner (look, video-still background appearing with the widgets, unlocking). Idle timeouts set but not yet observed end to end; suspend and lock-before-sleep haven't run for real (the inhibitor is taken).
 - Screenshots/recording, checked in a nested umbriel: window and screen shots, the review overlay layout, `c` copies (clipboard offers image/png), clicking Save writes the file, recording screen and window (files play), the bar timer. Not checked: region modes (umbriel's selector and slurp need a real drag), Enter/Esc keys on the overlay, audio, a VAAPI codec, anything on the real screen.

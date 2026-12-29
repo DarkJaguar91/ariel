@@ -153,6 +153,7 @@ dependencies = [
  "toml",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-misc",
  "winit-core",
  "zbus 6.9.0",
 ]

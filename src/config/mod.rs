@@ -511,6 +511,10 @@ pub struct Clipboard {
     pub enabled: bool,
     /// How many copies to keep.
     pub history: usize,
+    /// Paste a chosen entry into the window you came from.
+    pub paste: bool,
+    /// More app ids to paste into with Ctrl+Shift+V.
+    pub terminals: Vec<String>,
     pub width: u32,
     pub height: u32,
 }
@@ -520,6 +524,8 @@ impl Default for Clipboard {
         Self {
             enabled: true,
             history: 100,
+            paste: true,
+            terminals: Vec::new(),
             width: 640,
             height: 520,
         }
