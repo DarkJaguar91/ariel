@@ -103,6 +103,16 @@ terminal = "kitty"      # runs Terminal=true apps as `<terminal> -e <command>`
 width = 640
 height = 520
 
+[clipboard]             # `ariel msg clipboard`: search what you've copied (text,
+                        # images, files). Enter or click puts it back on the
+                        # clipboard, Shift+Delete forgets it, `clipboard-clear`
+                        # forgets everything. Kept in memory only, never on disk;
+                        # copies a password manager marks as secret are skipped.
+enabled = true
+history = 100           # how many copies to keep
+width = 640
+height = 520
+
 [wallpaper]             # images are drawn by ariel; videos run in mpvpaper
 # path = "~/Pictures/Wallpapers/wall.png"   # image, video, or a directory (slideshow)
 interval = 0            # seconds between slideshow changes; 0 = pick once

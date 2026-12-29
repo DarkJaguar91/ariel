@@ -37,6 +37,8 @@ pub enum Command {
     WallpaperNext,
     WallpaperSelector,
     Lock,
+    Clipboard,
+    ClipboardClear,
     DndToggle,
     /// Put the popups away, into the history.
     NotificationsHide,
@@ -57,6 +59,8 @@ const COMMANDS: &[(&str, Command)] = &[
     ("wallpaper-next", Command::WallpaperNext),
     ("wallpaper-selector", Command::WallpaperSelector),
     ("lock", Command::Lock),
+    ("clipboard", Command::Clipboard),
+    ("clipboard-clear", Command::ClipboardClear),
     ("dnd-toggle", Command::DndToggle),
     ("notifications-hide", Command::NotificationsHide),
     ("notifications-clear", Command::NotificationsClear),

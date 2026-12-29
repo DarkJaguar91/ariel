@@ -8,7 +8,7 @@
 mod icon;
 mod text;
 
-pub use icon::{Icon, child_main as icon_child_main};
+pub use icon::Icon;
 
 use super::umbriel;
 use iced::futures::channel::mpsc::Sender;

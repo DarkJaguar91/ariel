@@ -29,6 +29,7 @@ pub struct Config {
     pub notifications: Notifications,
     pub control_center: ControlCenter,
     pub launcher: Launcher,
+    pub clipboard: Clipboard,
     pub wallpaper: Wallpaper,
     pub screenshot: Screenshot,
     pub recording: Recording,
@@ -497,6 +498,28 @@ impl Default for Launcher {
     fn default() -> Self {
         Self {
             terminal: "kitty".into(),
+            width: 640,
+            height: 520,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Clipboard {
+    /// Remember what's copied. In memory only.
+    pub enabled: bool,
+    /// How many copies to keep.
+    pub history: usize,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            history: 100,
             width: 640,
             height: 520,
         }

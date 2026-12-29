@@ -50,9 +50,7 @@ impl Picture {
         match icon {
             Icon::File(p) if p.extension().is_some_and(|e| e == "svg") => Self::Svg(svg::Handle::from_path(p)),
             Icon::File(p) => Self::Image(image::Handle::from_path(p)),
-            Icon::Rgba { width, height, pixels } => {
-                Self::Image(image::Handle::from_rgba(*width, *height, pixels.clone()))
-            }
+            Icon::Pixels(p) => Self::Image(image::Handle::from_rgba(p.width, p.height, p.data.clone())),
         }
     }
 

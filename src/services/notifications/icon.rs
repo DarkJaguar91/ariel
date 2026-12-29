@@ -3,28 +3,21 @@
 //! history stays small.
 
 use crate::services::apps;
-use image::imageops::FilterType;
-use image::{DynamicImage, ImageReader, RgbImage, RgbaImage};
+use crate::services::thumbnail::{self, Pixels};
+use image::{DynamicImage, RgbImage, RgbaImage};
 use std::collections::HashMap;
-use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
-use std::process::{ExitCode, Stdio};
-use std::time::Duration;
+use std::path::PathBuf;
 use zbus::{OwnedVariant, Structure};
 
 /// Longest side kept, in pixels: drawn at 40, up to 2.4× scale.
 const MAX_SIDE: u32 = 96;
-/// Files with more pixels than this are decoded in a child process, since
-/// the shell's heap doesn't give that memory back (see wallpaper::tiles).
-const MAX_PIXELS_HERE: u64 = 1 << 20;
-const CHILD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Icon {
     /// A themed icon file (PNG or SVG).
     File(PathBuf),
-    /// Pixels the app sent, scaled down.
-    Rgba { width: u32, height: u32, pixels: Vec<u8> },
+    /// A picture the app sent, scaled down.
+    Pixels(Pixels),
 }
 
 /// Pick the picture in the spec's order: `image-data`, `image-path`,
@@ -64,7 +57,7 @@ async fn from_name(source: &str) -> Option<Icon> {
         return None;
     }
     let path = match source.strip_prefix("file://") {
-        Some(uri) => PathBuf::from(percent_decode(uri)?),
+        Some(uri) => PathBuf::from(crate::format::percent_decode(uri)?),
         None if source.starts_with('/') => PathBuf::from(source),
         None => {
             let name = source.to_owned();
@@ -74,87 +67,12 @@ async fn from_name(source: &str) -> Option<Icon> {
                 .map(Icon::File);
         }
     };
-    let (probe, large) = tokio::task::spawn_blocking(move || {
-        // Regular files only: opening a FIFO would block for good.
-        let large = path.is_file().then(|| is_large(&path));
-        (path, large)
-    })
-    .await
-    .ok()?;
-    match large? {
-        None => (probe.extension()? == "svg").then_some(Icon::File(probe)),
-        Some(true) => from_child(&probe).await,
-        Some(false) => tokio::task::spawn_blocking(move || open(&probe).ok().map(shrink))
+    if path.extension().is_some_and(|e| e == "svg") {
+        return tokio::task::spawn_blocking(move || path.is_file().then_some(Icon::File(path)))
             .await
-            .ok()?,
+            .ok()?;
     }
-}
-
-/// Whether a picture is too big to decode here; `None` if it isn't one.
-fn is_large(path: &Path) -> Option<bool> {
-    let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-    let (w, h) = reader.into_dimensions().ok()?;
-    Some(u64::from(w) * u64::from(h) > MAX_PIXELS_HERE)
-}
-
-fn open(path: &Path) -> Result<DynamicImage, String> {
-    ImageReader::open(path)
-        .and_then(ImageReader::with_guessed_format)
-        .map_err(|e| e.to_string())?
-        .decode()
-        .map_err(|e| e.to_string())
-}
-
-fn shrink(img: DynamicImage) -> Icon {
-    let img = if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
-        // Cheap pass first, then a good one.
-        img.thumbnail(MAX_SIDE * 3, MAX_SIDE * 3)
-            .resize(MAX_SIDE, MAX_SIDE, FilterType::CatmullRom)
-    } else {
-        img
-    };
-    let img = img.into_rgba8();
-    Icon::Rgba {
-        width: img.width(),
-        height: img.height(),
-        pixels: img.into_raw(),
-    }
-}
-
-async fn from_child(path: &Path) -> Option<Icon> {
-    let run = tokio::process::Command::new(std::env::current_exe().ok()?)
-        .arg("__notification-icon")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(CHILD_TIMEOUT, run).await.ok()?.ok()?;
-    let png = image::load_from_memory(&out.stdout).ok()?;
-    Some(shrink(png))
-}
-
-/// `ariel __notification-icon <path>`: the picture, scaled down, as PNG on
-/// stdout.
-pub fn child_main(args: &[String]) -> ExitCode {
-    let result = (|| {
-        let path = args.first().ok_or("missing path")?;
-        let Icon::Rgba { width, height, pixels } = shrink(open(Path::new(path))?) else {
-            return Err("not pixels".to_owned());
-        };
-        let img = RgbaImage::from_raw(width, height, pixels).ok_or("bad size")?;
-        let mut png = Vec::new();
-        img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?;
-        std::io::stdout().write_all(&png).map_err(|e| e.to_string())
-    })();
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("ariel __notification-icon: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    thumbnail::of_file(&path, MAX_SIDE).await.map(Icon::Pixels)
 }
 
 /// The spec's raw image: width, height, rowstride, has_alpha, bits per
@@ -167,7 +85,8 @@ fn from_data(value: OwnedVariant) -> Option<Icon> {
         return None;
     }
     let size = |v: i32| usize::try_from(v).ok().filter(|v| *v > 0);
-    raw_image(size(w)?, size(h)?, size(stride)?, size(channels)?, &data).map(shrink)
+    raw_image(size(w)?, size(h)?, size(stride)?, size(channels)?, &data)
+        .map(|img| Icon::Pixels(thumbnail::shrink(img, MAX_SIDE)))
 }
 
 /// Rows without their padding. `None` unless `data` really holds that much.
@@ -190,20 +109,6 @@ fn raw_image(w: usize, h: usize, stride: usize, channels: usize, data: &[u8]) ->
     }
 }
 
-fn percent_decode(s: &str) -> Option<String> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut bytes = s.bytes();
-    while let Some(b) = bytes.next() {
-        if b == b'%' {
-            let hex = [bytes.next()?, bytes.next()?];
-            out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
-        } else {
-            out.push(b);
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,19 +124,5 @@ mod tests {
         assert!(raw_image(3, 1, 8, 3, &data).is_none());
         assert!(raw_image(usize::MAX, 2, 8, 4, &data).is_none());
         assert!(raw_image(2, 2, 2, 1, &data).is_none());
-    }
-
-    #[test]
-    fn shrinks() {
-        let Icon::Rgba { width, height, pixels } = shrink(DynamicImage::new_rgb8(400, 200)) else {
-            panic!("not pixels");
-        };
-        assert_eq!((width, height, pixels.len()), (96, 48, 96 * 48 * 4));
-    }
-
-    #[test]
-    fn uris() {
-        assert_eq!(percent_decode("/a%20b/%C3%A9.png").as_deref(), Some("/a b/é.png"));
-        assert_eq!(percent_decode("/bad%2"), None);
     }
 }

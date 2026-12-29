@@ -9,6 +9,7 @@ use crate::capture::{
     recording::{self, Recorder},
     screenshot::{self, Screenshot},
 };
+use crate::clipboard::{self, Clipboard};
 use crate::config::{self, Config};
 use crate::control_center::{self, ControlCenter};
 use crate::idle;
@@ -46,6 +47,7 @@ pub struct App {
     control_center: ControlCenter,
     pub launcher_button: launcher_button::LauncherButton,
     launcher: Launcher,
+    clipboard: Clipboard,
     wallpaper: Wallpaper,
     wallpaper_selector: Selector,
     screenshot: Screenshot,
@@ -76,6 +78,7 @@ pub enum Message {
     ControlCenter(control_center::Message),
     LauncherButton(launcher_button::Message),
     Launcher(launcher::Message),
+    Clipboard(clipboard::Message),
     Wallpaper(wallpaper::Message),
     WallpaperSelector(wallpaper_selector::Message),
     Screenshot(screenshot::Message),
@@ -106,6 +109,7 @@ impl App {
             control_center: ControlCenter::default(),
             launcher_button: launcher_button::LauncherButton,
             launcher: Launcher::default(),
+            clipboard: Clipboard::default(),
             wallpaper: Wallpaper::default(),
             wallpaper_selector: Selector::default(),
             screenshot: Screenshot::default(),
@@ -133,6 +137,7 @@ impl App {
             // Media players and power profiles: the panel and media keys.
             self.control_center.subscription().map(Message::ControlCenter),
             self.launcher.subscription().map(Message::Launcher),
+            self.clipboard.subscription(&self.config).map(Message::Clipboard),
             self.wallpaper.subscription(&self.config).map(Message::Wallpaper),
             self.wallpaper_selector.subscription().map(Message::WallpaperSelector),
             self.screenshot.subscription().map(Message::Screenshot),
@@ -196,6 +201,7 @@ impl App {
                 Task::batch([
                     self.control_center.closed(id),
                     self.launcher.closed(id),
+                    self.clipboard.closed(id),
                     self.wallpaper_selector.closed(id),
                 ])
             }
@@ -289,6 +295,10 @@ impl App {
                 let output = self.workspaces.focused_output();
                 self.launcher.update(msg, &self.config, output)
             }
+            Message::Clipboard(msg) => {
+                let output = self.workspaces.focused_output();
+                self.clipboard.update(msg, &self.config, output)
+            }
             Message::ControlCenter(control_center::Message::Notifications(msg)) => {
                 self.update(Message::Notifications(msg))
             }
@@ -334,7 +344,20 @@ impl App {
             Command::BrightnessDown => return brightness(-i32::from(self.config.brightness.step)),
             Command::ControlCenter => return self.update(Message::ControlCenter(control_center::Message::Toggle)),
             Command::OpenControlCenter(tab) => return self.open_tab(tab),
-            Command::Launcher => return self.update(Message::Launcher(launcher::Message::Toggle)),
+            // Both take the keyboard, so only one is open at a time.
+            Command::Launcher => {
+                return Task::batch([
+                    self.update(Message::Clipboard(clipboard::Message::Dismiss)),
+                    self.update(Message::Launcher(launcher::Message::Toggle)),
+                ]);
+            }
+            Command::Clipboard => {
+                return Task::batch([
+                    self.update(Message::Launcher(launcher::Message::Dismiss)),
+                    self.update(Message::Clipboard(clipboard::Message::Toggle)),
+                ]);
+            }
+            Command::ClipboardClear => return self.update(Message::Clipboard(clipboard::Message::Clear)),
             Command::Lock => return self.update(Message::Idle(idle::Message::Lock)),
             Command::DndToggle => {
                 let toggle = self.update(Message::Notifications(notifications::Message::ToggleDnd));
@@ -403,6 +426,7 @@ impl App {
         let old = std::mem::replace(&mut self.config, new);
         self.config_error = None;
         let wallpaper = self.wallpaper.sync(&self.config, false);
+        self.clipboard.config_changed(&self.config);
         let output = self.workspaces.focused_output();
         let notifications = self.notifications.config_changed(&self.config, output);
         let surfaces = Task::batch([wallpaper, notifications]);
@@ -491,6 +515,12 @@ impl App {
         }
         if self.launcher.window() == Some(id) {
             return self.launcher.view(&self.config).map(Message::Launcher);
+        }
+        if self.clipboard.backdrop() == Some(id) {
+            return crate::backdrop::view(Message::Clipboard(clipboard::Message::Dismiss));
+        }
+        if self.clipboard.window() == Some(id) {
+            return self.clipboard.view(&self.config).map(Message::Clipboard);
         }
         if self.control_center.backdrop() == Some(id) {
             return control_center::backdrop_view().map(Message::ControlCenter);

@@ -33,6 +33,21 @@ pub fn level_icon(icons: &[&'static str], percent: f64) -> &'static str {
     icons[i]
 }
 
+/// Undo `%20`-style escapes; `None` if they're malformed.
+pub fn percent_decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex = [bytes.next()?, bytes.next()?];
+            out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +76,11 @@ mod tests {
         assert_eq!(level_icon(&icons, 49.0), "1");
         assert_eq!(level_icon(&icons, 100.0), "2");
         assert_eq!(level_icon(&icons, 250.0), "2");
+    }
+
+    #[test]
+    fn percent_decodes() {
+        assert_eq!(percent_decode("/a%20b/%C3%A9.png").as_deref(), Some("/a b/é.png"));
+        assert_eq!(percent_decode("/bad%2"), None);
     }
 }
