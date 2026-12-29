@@ -1,5 +1,5 @@
 //! Control center: a tabbed panel that drops down from the bar's edge.
-//! Tabs: overview, notifications, media, connections (Wi-Fi and Bluetooth pages), sound,
+//! Tabs: overview, calendar (with the weather), notifications, media, connections (Wi-Fi and Bluetooth pages), sound,
 //! performance, battery. Each tab lives in its own file or folder; `ui.rs`
 //! has the shared pieces.
 //!
@@ -20,6 +20,7 @@
 //!   keyboard focus.
 
 mod battery;
+mod calendar;
 mod connections;
 mod media;
 mod notifications;
@@ -61,6 +62,7 @@ const RAIL: u32 = 60;
 pub enum Tab {
     #[default]
     Overview,
+    Calendar,
     Notifications,
     Media,
     Connections(Page),
@@ -71,8 +73,9 @@ pub enum Tab {
 
 impl Tab {
     /// Tabs in rail order.
-    const ALL: [Tab; 7] = [
+    const ALL: [Tab; 8] = [
         Tab::Overview,
+        Tab::Calendar,
         Tab::Notifications,
         Tab::Media,
         Tab::Connections(Page::Wifi),
@@ -81,8 +84,9 @@ impl Tab {
         Tab::Battery,
     ];
     /// Everything `ariel msg control-center <name>` can open.
-    const NAMED: [Tab; 8] = [
+    const NAMED: [Tab; 9] = [
         Tab::Overview,
+        Tab::Calendar,
         Tab::Notifications,
         Tab::Media,
         Tab::Connections(Page::Wifi),
@@ -96,6 +100,7 @@ impl Tab {
     pub fn name(self) -> &'static str {
         match self {
             Tab::Overview => "overview",
+            Tab::Calendar => "calendar",
             Tab::Notifications => "notifications",
             Tab::Media => "media",
             Tab::Connections(Page::Wifi) => "wifi",
@@ -107,8 +112,10 @@ impl Tab {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        if name == "connections" {
-            return Some(Tab::Connections(Page::Wifi));
+        match name {
+            "connections" => return Some(Tab::Connections(Page::Wifi)),
+            "weather" => return Some(Tab::Calendar),
+            _ => {}
         }
         Self::NAMED.into_iter().find(|t| t.name() == name)
     }
@@ -121,6 +128,7 @@ impl Tab {
     fn title(self) -> &'static str {
         match self {
             Tab::Overview => "Overview",
+            Tab::Calendar => "Calendar",
             Tab::Notifications => "Notifications",
             Tab::Media => "Media",
             Tab::Connections(_) => "Connections",
@@ -133,6 +141,7 @@ impl Tab {
     fn icon(self) -> &'static str {
         match self {
             Tab::Overview => "\u{f062e}",
+            Tab::Calendar => "\u{f00ed}",
             Tab::Notifications => "\u{f009a}",
             Tab::Media => "\u{f075a}",
             Tab::Connections(_) => "\u{f05a9}",
@@ -143,9 +152,12 @@ impl Tab {
     }
 
     /// Panel height for this tab. Layer surfaces need a size up front.
-    fn height(self) -> u32 {
+    fn height(self, cfg: &Config) -> u32 {
         match self {
-            Tab::Overview => 320,
+            // At least as tall as the rail.
+            Tab::Overview => 364,
+            Tab::Calendar if cfg.weather.enabled => calendar::HEIGHT,
+            Tab::Calendar => calendar::HEIGHT_CALENDAR,
             Tab::Notifications => 560,
             Tab::Media => 500,
             Tab::Connections(_) => 560,
@@ -173,6 +185,7 @@ pub struct ControlCenter {
     volume_drag: Option<f32>,
     profiles: Option<Profiles>,
     media: media::MediaTab,
+    calendar: calendar::CalendarTab,
     performance: performance::Performance,
     battery: battery::BatteryTab,
     sound: sound_tab::SoundTab,
@@ -215,6 +228,7 @@ pub enum Message {
     ToggleMute,
     SetProfile(String),
     Media(media::Message),
+    Calendar(calendar::Message),
     Done(Result<(), String>),
     Performance(performance::Message),
     Battery(battery::Message),
@@ -283,6 +297,9 @@ impl ControlCenter {
                     subs.push(time::every(Duration::from_secs(1)).map(|_| Message::Media(media::Message::Tick)))
                 }
                 Tab::Connections(page) => subs.push(self.connections.subscription(page).map(Message::Connections)),
+                Tab::Calendar => {
+                    subs.push(time::every(Duration::from_secs(60)).map(|_| Message::Calendar(calendar::Message::Tick)))
+                }
                 Tab::Overview | Tab::Notifications | Tab::Sound => {}
             }
         }
@@ -333,6 +350,7 @@ impl ControlCenter {
             Message::ToggleMute => sound::toggle_mute(Target::DefaultOutput),
             Message::SetProfile(p) => return done(Task::perform(power_profile::set(p), Message::Done)),
             Message::Media(msg) => return done(self.media.update(msg, players).map(Message::Media)),
+            Message::Calendar(msg) => return done(self.calendar.update(msg, cfg).map(Message::Calendar)),
             Message::Done(Err(e)) => eprintln!("ariel: control center: {e}"),
             Message::Done(Ok(())) | Message::Notifications(_) => {}
             Message::Performance(msg) => self.performance.update(msg),
@@ -367,7 +385,7 @@ impl ControlCenter {
             crate::backdrop::surface(output, BACKDROP_NAMESPACE),
             surface(output, cfg, tab, left),
         );
-        Task::batch([finish, surfaces, self.enter(tab, players)])
+        Task::batch([finish, surfaces, self.enter(tab, cfg, players)])
     }
 
     fn close(&mut self) -> Task<app::Message> {
@@ -400,7 +418,7 @@ impl ControlCenter {
                 id,
                 size: size(cfg, tab),
             }),
-            self.enter(tab, players),
+            self.enter(tab, cfg, players),
         ])
     }
 
@@ -429,7 +447,7 @@ impl ControlCenter {
     }
 
     /// Start whatever a tab needs when it becomes visible.
-    fn enter(&mut self, tab: Tab, players: &[Player]) -> Task<app::Message> {
+    fn enter(&mut self, tab: Tab, cfg: &Config, players: &[Player]) -> Task<app::Message> {
         match tab {
             Tab::Performance => {
                 self.performance.start();
@@ -446,6 +464,10 @@ impl ControlCenter {
                     .map(|m| app::Message::ControlCenter(Message::Connections(m)))
             }
             Tab::Media => self.players_changed(players),
+            Tab::Calendar => self
+                .calendar
+                .show(cfg)
+                .map(|m| app::Message::ControlCenter(Message::Calendar(m))),
             Tab::Overview | Tab::Notifications | Tab::Sound => Task::none(),
         }
     }
@@ -489,6 +511,7 @@ impl ControlCenter {
             Tab::Overview => overview::view(self, &ctx),
             Tab::Notifications => notifications::view(&ctx),
             Tab::Media => self.media.view(cfg, ctx.players),
+            Tab::Calendar => self.calendar.view(cfg),
             Tab::Sound => self.sound.view(cfg, ctx.audio),
             Tab::Connections(page) => self.connections.view(cfg, page, ctx.bt),
             Tab::Performance => self.performance.view(cfg),
@@ -522,7 +545,7 @@ pub fn backdrop_view<'a>() -> Element<'a, Message> {
 }
 
 fn size(cfg: &Config, tab: Tab) -> (u32, u32) {
-    (cfg.control_center.width + RAIL, tab.height())
+    (cfg.control_center.width + RAIL, tab.height(cfg))
 }
 
 /// Left margin that centres a panel this wide on `spot`, kept on screen.
@@ -588,6 +611,7 @@ mod tests {
             assert_eq!(Tab::from_name(tab.name()), Some(tab));
         }
         assert_eq!(Tab::from_name("nope"), None);
+        assert_eq!(Tab::from_name("weather"), Some(Tab::Calendar));
         assert_eq!(Tab::from_name("connections"), Tab::from_name("wifi"));
     }
 }

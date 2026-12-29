@@ -25,6 +25,8 @@ pub struct Config {
     pub palette: ColorSettings,
     pub font: Font,
     pub clock: Clock,
+    pub calendar: Calendar,
+    pub weather: Weather,
     pub battery: Battery,
     pub sound: Sound,
     pub network: Network,
@@ -88,6 +90,49 @@ impl Bar {
             .iter()
             .any(|section| section.contains(&kind))
     }
+}
+
+/// The calendar in the control center.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Calendar {
+    pub week_start: WeekStart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WeekStart {
+    #[default]
+    Sunday,
+    Monday,
+}
+
+/// The weather above the calendar, from Open-Meteo.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Weather {
+    pub enabled: bool,
+    /// "City", "City, Region" or "latitude, longitude"; empty for the
+    /// timezone's city.
+    pub location: String,
+    pub units: Units,
+}
+
+impl Default for Weather {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            location: String::new(),
+            units: Units::Metric,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Units {
+    Metric,
+    Imperial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

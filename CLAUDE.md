@@ -57,6 +57,7 @@ src/
 │   ├── connections/   one tab, two pages (`Tab::Connections(Page)`), switch at the top
 │   │   ├── wifi.rs    on/off, network list, connect (password prompt), disconnect, forget
 │   │   └── bluetooth.rs power, scan (auto-stops after 30 s or on leaving), connect/pair, disconnect, forget, battery
+│   ├── calendar.rs    month to page through, under the weather (now, hours, days); opened by the clock
 │   ├── media.rs       every player: cover, progress/seek, controls. Covers load and positions are polled only while open
 │   ├── notifications.rs history list, do not disturb, clear all (state lives in src/notifications/)
 │   ├── sound_tab.rs   output/input pickers + volumes, per-app volume (`sound` clashes with the service)
@@ -76,7 +77,9 @@ src/
 │   ├── logind.rs      PrepareForSleep + delay inhibitor, session Lock signal, Suspend
 │   ├── battery.rs     UPower DisplayDevice; battery Details; charge limit via asusd/UPower
 │   ├── mpris.rs       media players (session bus), playing ones first; the first is "current"
-│   ├── artwork.rs     covers from file:// or http(s) (curl child), scaled down
+│   ├── http.rs        GET with a curl child
+│   ├── weather.rs     Open-Meteo: place by name (or the timezone's city), current weather and forecast
+│   ├── artwork.rs     covers from file:// or http(s), scaled down
 │   ├── spectrum.rs    visualizer levels: records the default output's monitor (own thread), FFT into 32 bands, shared through `levels()`
 │   ├── power_profile.rs power-profiles-daemon
 │   ├── network.rs     NetworkManager primary connection (+ wifi AP)
@@ -131,7 +134,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - `clipboard` (toggle the picker), `clipboard-clear`.
 - `dnd-toggle`, `notifications-hide` (popups → history), `notifications-clear`, and `control-center notifications`.
 - Also `launcher`, `lock`, `wallpaper-next`, `wallpaper-selector`, `screenshot window|region|screen`, `record [window|region|screen]` (again, with or without a mode, stops). Internal: `screenshot-ready <dir>` (sent by the `__screenshot` child). `ariel lock` (no `msg`) runs the locker directly.
-- `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `control-center [overview|notifications|media|wifi|bluetooth|sound|performance|battery]`, `media-toggle`, `media-next`, `media-previous`. The volume/brightness names match `noctalia msg …`; Noctalia's media ones are `media toggle` etc. (with a space). Swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
+- `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `control-center [overview|calendar|notifications|media|wifi|bluetooth|sound|performance|battery]`, `media-toggle`, `media-next`, `media-previous`. The volume/brightness names match `noctalia msg …`; Noctalia's media ones are `media toggle` etc. (with a space). Swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
 - Any sink volume/mute change shows the OSD (unless the control center is open), from keys, the bar or another app. Brightness only shows when changed through ariel, because sysfs brightness writes don't notify.
 - The sound service always runs now (not only with the sound widget), since keys and the OSD need it.
 - Add a command: a variant + name in `ipc::COMMANDS`, then a match arm in `App::command`.
@@ -167,6 +170,12 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Levels are relative to the loudest recent band, so quiet music moves as much as loud.
 - MPRIS never announces the position as it moves; the tab polls it once a second.
 - Testing without touching the owner's audio or players: a private `pulseaudio -n` with `module-null-sink` and a unix socket in the nested session's `XDG_RUNTIME_DIR` (`PULSE_SERVER`), plus `mpv --script=<mpvScripts.mpris>` on the private D-Bus.
+
+## Weather
+- Open-Meteo needs no key; its licence asks for the credit shown on the card. Only the place is sent, and only while the Calendar tab is open: on opening if older than 15 min, then checked every minute. A failed fetch keeps the old weather, marked "Not up to date".
+- An empty `weather.location` means the timezone's city, on purpose instead of locating by IP. The place search only knows bare names, so the part after a comma is matched against region/country here.
+- Hours are the place's own local time; don't compare them with `Local::now()`. The time of fetching is a `SystemTime`, since `Instant` stands still during sleep.
+- The tab's height is fixed (six weeks, room for all of the weather), so nothing moves when it loads or pages. The overview must stay at least as tall as the rail (8 tabs).
 
 ## Gotchas
 - iced's image atlas (2048 px layers) silently draws nothing for some larger images. Wallpapers are pre-scaled to the output's exact pixel size and cut into ≤1024 px PNG tiles in `~/.cache/ariel/wallpaper/`, drawn by path so iced drops the CPU copy after upload. A child does the scaling, one at a time. With 2048 px tiles scaled in the shell, private memory grew to ~370 MB over a dozen changes; now it stays at ~28 MB.
@@ -221,6 +230,7 @@ Done:
 5b2. ✅ Bluetooth page in a combined Connections tab (Wi-Fi | Bluetooth); bar bluetooth icon opens it
 5c. ✅ Sound tab: output + input pickers with volume/mute, per-app volume/mute. Click the bar's sound widget to open it (middle-click mutes)
 5d. ✅ Media tab (all players, progress, artwork) + bar widget with visualizer
+5e. ✅ Calendar tab with weather; click the clock
 
 6. ✅ Launcher, wallpapers (still + video), lock screen + idle (dim, lock, screen off, suspend, lock before sleep)
 6a. ✅ Wallpaper selector (`ariel msg wallpaper-selector`): fanned cards from `wallpaper.images` / `wallpaper.videos`, preview behind, arrows/scroll/click, Enter or click the middle card applies
@@ -239,6 +249,7 @@ Ideas: popups via iced_layershell `NewPopUp`.
 - Hotplug: the bar for a newly connected output can open on another output (seen with virtual outputs, 2026-12-28). `sync_bars` runs on umbriel's `outputs` event, sometimes before layershellev has the new `wl_output`'s name in `xdg_info_cache`; `OutputOption::OutputName` then resolves to `None` and the compositor picks.
 
 ## Unverified so far
+- Calendar and weather: checked in a nested umbriel against the real service (metric/24 h, imperial/12 h, a region, an unknown place, turned off, paging). Not checked: going offline with old weather shown, after sleep, the timezone's city live (only its unit test).
 - Control center at the clicked widget, and growing: checked in a nested umbriel with virtual clicks (left, middle and right of the bar, top and bottom bar, a bar on an unfocused output). Not checked: the media widget itself, the real screen's scale. The first virtual click in a nested session is lost (older builds too), so click once before testing.
 - Gapless wallpaper changes: every frame checked in a nested umbriel at 2880×1800, scale 1.33 (pictures and videos, from the selector and from config edits, Enter pressed at once). Not checked: several outputs, slideshows, `contain` fit.
 - Wallpaper colours: checked in a nested umbriel (images, a video, own colours, turning each part off) and on a contact sheet of the owner's 62 wallpapers. Not checked: several outputs, the lock screen's colours, umbriel's tabs/title bars/overview by eye.

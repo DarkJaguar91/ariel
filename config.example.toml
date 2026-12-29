@@ -43,6 +43,16 @@ size = 13
 [clock]
 format = "%a %b %-d  %H:%M"   # chrono strftime: https://docs.rs/chrono/latest/chrono/format/strftime/
 
+[calendar]              # click the clock, or `ariel msg control-center calendar`
+week_start = "sunday"   # or "monday"
+
+[weather]               # above the calendar, from open-meteo.com. Fetched only while
+                        # it's on screen; only the place is sent.
+enabled = true
+location = ""           # "Vancouver", "Vancouver, Washington" or "49.28, -123.12";
+                        # empty: the city your timezone is named after
+units = "metric"        # or "imperial"
+
 # Widget `format` strings fill in {placeholders}; unknown ones are shown as
 # written. Text is trimmed, so an empty value at either end leaves no gap.
 
@@ -104,7 +114,7 @@ max_length = 40         # characters
 visualizer = true
 show_paused = false     # keep it (without bars) while paused
 
-[control_center]        # `ariel msg control-center [overview|notifications|media|wifi|bluetooth|sound|performance|battery]`, the
+[control_center]        # `ariel msg control-center [overview|calendar|notifications|media|wifi|bluetooth|sound|performance|battery]`, the
                         # bar button, or click the battery/performance widgets.
                         # Closes on Esc, on clicking a window, or on toggling again.
 position = "right"      # "left", "center" or "right", on the bar's edge. Opened by

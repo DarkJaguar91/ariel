@@ -236,6 +236,7 @@ impl App {
                 self.pressed = Some(spot);
                 Task::none()
             }
+            Message::Clock(clock::Message::Clicked) => self.open_from_bar(control_center::Tab::Calendar),
             Message::Clock(msg) => {
                 self.clock.update(msg);
                 Task::none()
