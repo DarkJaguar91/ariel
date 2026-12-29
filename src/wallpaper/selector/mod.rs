@@ -21,24 +21,29 @@
 
 mod fan;
 
+use super::fade::{Fade, Picture};
 use super::tiles::Prepared;
-use super::{Kind, kind, tiled, tiles};
+use super::video::{self, Video};
+use super::{Handoff, Kind, kind, tiles};
 use crate::app;
 use crate::config::expand_home;
 use crate::config::{Config, WallpaperFit};
 use iced::keyboard::{self, key};
 use iced::widget::{column, container, image, stack};
 use iced::window;
-use iced::{Color, ContentFit, Element, Event, Length, Subscription, Task};
+use iced::{Color, Element, Event, Length, Subscription, Task};
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::time::Duration;
 
 pub const NAMESPACE: &str = "ariel-wallpaper-selector";
 const BACKGROUND_NAMESPACE: &str = "ariel-wallpaper-selector-background";
 /// How long the selection must rest before the full preview is made.
 const PREVIEW_DELAY: Duration = Duration::from_millis(140);
+/// Between one card's picture and the next.
+const FADE: Duration = Duration::from_millis(120);
+/// If the wallpaper doesn't report back, leave anyway.
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(9);
 
 #[derive(Debug, Clone)]
 enum Thumb {
@@ -52,19 +57,6 @@ struct Entry {
     path: PathBuf,
     video: bool,
     thumb: Thumb,
-}
-
-/// A video playing behind the cards. Killed when dropped.
-struct VideoPreview {
-    child: Child,
-    file: PathBuf,
-}
-
-impl Drop for VideoPreview {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 #[derive(Default)]
@@ -88,7 +80,10 @@ pub struct Selector {
     /// Full-screen preview, and the file it shows.
     preview: Option<(PathBuf, Prepared)>,
     /// The selected video, playing.
-    video: Option<VideoPreview>,
+    video: Option<Video>,
+    /// Applied, cards gone: the preview stays up until the wallpaper under
+    /// it shows this file.
+    leaving: Option<PathBuf>,
     /// Bumped on every selection change, to drop stale preview timers.
     preview_generation: u64,
     /// Bumped on every open, to drop results meant for an earlier one.
@@ -116,6 +111,13 @@ pub enum Message {
         index: usize,
         result: Result<PathBuf, String>,
     },
+    /// The wallpaper under the preview is this file now.
+    Settled {
+        output: String,
+        file: PathBuf,
+    },
+    /// Waited long enough for `Settled`.
+    LeaveAnyway(u64),
     PreviewDue(u64),
     Preview {
         file: PathBuf,
@@ -148,6 +150,10 @@ impl Selector {
 
     /// Either surface going means the selector is done.
     pub fn closed(&mut self, id: window::Id) -> Task<app::Message> {
+        // The cards went on purpose; the preview follows when it's time.
+        if self.leaving.is_some() && self.background != Some(id) {
+            return Task::none();
+        }
         if self.window == Some(id) || self.background == Some(id) {
             if self.window == Some(id) {
                 self.window = None;
@@ -219,6 +225,15 @@ impl Selector {
                 }
                 self.next_thumbnail()
             }
+            Message::Settled { output, file } => {
+                if self.leaving.as_ref() == Some(&file) && self.output.as_ref() == Some(&output) {
+                    self.close()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::LeaveAnyway(session) if session == self.session && self.leaving.is_some() => self.close(),
+            Message::LeaveAnyway(_) => Task::none(),
             Message::PreviewDue(generation) if generation == self.preview_generation => {
                 self.play_video(cfg);
                 self.make_preview(cfg.wallpaper.fit)
@@ -241,6 +256,8 @@ impl Selector {
     }
 
     fn open(&mut self, cfg: &Config, opening: Opening<'_>) -> Task<app::Message> {
+        // Still leaving from last time.
+        let last = self.close();
         let (w, h) = opening.size.filter(|&(w, h)| w > 0 && h > 0).unwrap_or((1920, 1080));
         self.size = (w, h);
         // About the size the middle card is drawn at.
@@ -277,6 +294,7 @@ impl Selector {
         self.preview_generation += 1;
         let generation = self.preview_generation;
         Task::batch([
+            last,
             // The background first, so it's there before any video.
             Task::done(app::Message::NewLayerShell {
                 settings: background_surface(opening.output),
@@ -290,7 +308,7 @@ impl Selector {
             // The first still right away; there's nothing to wait for.
             self.make_preview(cfg.wallpaper.fit),
             // A video only once the background surface exists.
-            Task::perform(tokio::time::sleep(PREVIEW_DELAY), move |()| {
+            Task::perform(async { tokio::time::sleep(PREVIEW_DELAY).await }, move |()| {
                 app::Message::WallpaperSelector(Message::PreviewDue(generation))
             }),
         ])
@@ -310,15 +328,10 @@ impl Selector {
         }
         let Some(output) = &self.output else { return };
         self.video = None;
-        // From where the still frame was taken, so the switch is seamless.
-        let options = format!("start=10% {}", cfg.wallpaper.video_options);
-        match super::mpvpaper(output, &entry.path, &options, Some("top")) {
-            Ok(child) => {
-                self.video = Some(VideoPreview {
-                    child,
-                    file: entry.path.clone(),
-                })
-            }
+        // Starts where the still frame was taken, so the switch is seamless.
+        let options = &cfg.wallpaper.video_options;
+        match Video::play(output, &entry.path, video::START, options, Some("top")) {
+            Ok(v) => self.video = Some(v),
             Err(e) => eprintln!("ariel: wallpaper selector: mpvpaper: {e}"),
         }
     }
@@ -330,6 +343,7 @@ impl Selector {
         self.preview = None;
         self.video = None;
         self.working = false;
+        self.leaving = None;
         self.entries = Vec::new();
         Task::batch(windows.into_iter().flatten().map(window::close))
     }
@@ -348,7 +362,7 @@ impl Selector {
         // The thumbnail queue follows the selection on its own: it always
         // picks the nearest missing one next.
         Task::batch([
-            Task::perform(tokio::time::sleep(PREVIEW_DELAY), move |()| {
+            Task::perform(async { tokio::time::sleep(PREVIEW_DELAY).await }, move |()| {
                 app::Message::WallpaperSelector(Message::PreviewDue(generation))
             }),
             self.next_thumbnail(),
@@ -364,11 +378,47 @@ impl Selector {
         } else {
             self.output.clone().map(|o| vec![o])
         };
-        let choose = Task::done(app::Message::Wallpaper(super::Message::Choose {
-            outputs,
-            file: entry.path.clone(),
-        }));
-        Task::batch([choose, self.close()])
+        let file = entry.path.clone();
+        let choice = (outputs, file.clone());
+        let preview = self
+            .preview
+            .as_ref()
+            .filter(|(f, _)| *f == file)
+            .map(|(_, p)| p.clone());
+        let playing = self.video.as_ref().filter(|v| v.file == file).map(|v| v.socket.clone());
+        let output = self.output.clone();
+        let choose = Task::perform(
+            async move {
+                match playing {
+                    Some(socket) => video::position(socket).await,
+                    None => None,
+                }
+            },
+            move |position| {
+                app::Message::Wallpaper(super::Message::Choose {
+                    outputs: choice.0.clone(),
+                    file: choice.1.clone(),
+                    handoff: output.clone().map(|output| Handoff {
+                        output,
+                        preview: preview.clone(),
+                        position,
+                    }),
+                })
+            },
+        );
+        // Without a known output nothing will report back.
+        if self.output.is_none() || self.background.is_none() {
+            return Task::batch([choose, self.close()]);
+        }
+        self.leaving = Some(file);
+        let session = self.session;
+        Task::batch([
+            choose,
+            self.window.take().map_or_else(Task::none, window::close),
+            Task::perform(async { tokio::time::sleep(LEAVE_TIMEOUT).await }, move |()| {
+                app::Message::WallpaperSelector(Message::LeaveAnyway(session))
+            }),
+        ])
     }
 
     /// Start on the missing thumbnail nearest the selection, if none is
@@ -416,39 +466,25 @@ impl Selector {
     /// The background surface: the selected card as it would look.
     ///
     /// The real preview once made (exactly what the wallpaper will look
-    /// like); the card's thumbnail, stretched, until then; the last preview
-    /// while neither is there. They're stacked rather than swapped: a
-    /// preview's tiles take a frame or two to load after the selection
-    /// changes, and drawing only them showed black meanwhile. The thumbnail
-    /// is always loaded (it's on a card), so it fills in until the tiles
-    /// land on top. Videos play above all this, in their own surface.
+    /// like), and the card's thumbnail, stretched, until then. `Fade` keeps
+    /// the last picture up until the next one is loaded; before the first,
+    /// the surface is see-through. Videos play above all this, in their
+    /// own surface.
     pub fn background_view(&self) -> Element<'_, Message> {
         let selected = self.entries.get(self.selected);
-        let preview = self.preview.as_ref();
-        let current = preview.filter(|(f, _)| selected.is_some_and(|e| e.path == *f));
-        let mut layers: Vec<Element<'_, Message>> = Vec::new();
-        match (selected.map(|e| &e.thumb), current) {
-            (Some(Thumb::Ready(h)), _) => layers.push(
-                image(h.clone())
-                    .content_fit(ContentFit::Fill)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into(),
-            ),
-            // Nothing for this card yet: keep the last picture up.
-            (_, None) => layers.extend(preview.map(|(_, p)| tiled(p))),
-            _ => {}
-        }
-        layers.extend(current.map(|(_, p)| tiled(p)));
-        container(
-            iced::widget::Stack::with_children(layers)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_| container::Style::default().background(Color::BLACK))
-        .into()
+        let preview = self
+            .preview
+            .as_ref()
+            .filter(|(f, _)| selected.is_some_and(|e| e.path == *f));
+        let picture = match (preview, selected) {
+            (Some((_, p)), _) => Some(Picture::tiled(p)),
+            (None, Some(e)) => match &e.thumb {
+                Thumb::Ready(h) => Some(Picture::single(e.path.clone(), h.clone())),
+                _ => None,
+            },
+            _ => None,
+        };
+        Fade::new(picture, FADE).into()
     }
 
     /// The cards and hints, over a transparent background.

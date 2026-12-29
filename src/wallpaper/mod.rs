@@ -13,29 +13,45 @@
 //!
 //! Stills are pre-scaled and tiled first (see `tiles.rs`).
 //!
+//! Changes leave no gap: whatever is up stays until its replacement is
+//! really on screen. A new still loads, then fades over the last one (`fade.rs`); a new
+//! video plays above its own still frame, and the old video stops once the
+//! new one moves. The selector keeps its preview up until told so.
+//!
 //! The selector (`selector/`) saves a choice per output in
 //! `$XDG_STATE_HOME/ariel/wallpaper.json`. A choice remembers what the config
 //! said for that output when it was made and only holds while the config
 //! still says that, so editing the config's wallpaper takes over again.
 
+mod fade;
 pub mod selector;
 pub mod tiles;
+mod video;
 
 use crate::config::{Config, expand_home};
 use crate::services::umbriel;
+use fade::{Fade, Picture};
 use iced::widget::{Column, Row, image};
 use iced::window::{self, Id};
 use iced::{ContentFit, Element, Length, Subscription, Task, time};
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tiles::Prepared;
+use video::Video;
 
 pub const NAMESPACE: &str = "ariel-wallpaper";
+
+/// Crossfade between stills.
+const FADE: Duration = Duration::from_millis(450);
+/// A video's still frame stays under it this long after it starts, in case
+/// something was covering it and it hasn't drawn yet.
+const KEEP_STILL: Duration = Duration::from_secs(3);
+/// About how long mpvpaper takes to start: a video taking over from the
+/// selector's preview starts this much further on.
+const VIDEO_STARTUP: f64 = 0.4;
 
 const IMAGES: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"];
 const VIDEOS: &[&str] = &["mp4", "mkv", "webm", "mov", "avi", "m4v", "gif"];
@@ -68,28 +84,31 @@ struct Slot {
     source: PathBuf,
     /// File being shown.
     current: Option<PathBuf>,
-    /// Still image surface.
+    /// Still image surface. A video has one too while it starts.
     surface: Option<Id>,
-    /// Video process, and the file it's playing.
-    mpv: Option<Child>,
-    video_file: Option<PathBuf>,
-    /// Scaled tiles for `current`, once ready.
+    /// Tiles for the surface, and the file they're of.
     prepared: Option<(PathBuf, Prepared)>,
+    /// Change without a fade: the selector's preview covers it.
+    instant: bool,
+    /// The video on screen.
+    video: Option<Video>,
+    /// The one about to replace it.
+    next_video: Option<Video>,
+    /// Matches the latest video started; reports about others are late.
+    generation: u64,
+    /// What's completely on screen.
+    shown: Option<PathBuf>,
 }
 
-impl Slot {
-    fn stop_video(&mut self) {
-        if let Some(mut child) = self.mpv.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.stop_video();
-    }
+/// What the selector passes on with a choice, for its own output.
+#[derive(Debug, Clone)]
+pub struct Handoff {
+    pub output: String,
+    /// The full-size preview, if it was made: the wallpaper can start from
+    /// that instead of waiting to be scaled.
+    pub preview: Option<Prepared>,
+    /// Where the previewed video is, in seconds.
+    pub position: Option<f64>,
 }
 
 /// A file picked in the selector for one output.
@@ -130,11 +149,18 @@ pub enum Message {
         file: PathBuf,
         result: Result<Prepared, String>,
     },
+    /// A still is completely on screen.
+    Shown { output: String, file: PathBuf },
+    /// The video started as `generation` is playing.
+    Playing { output: String, generation: u64 },
+    /// Its still frame isn't needed any more.
+    DropStill { output: String, generation: u64 },
     /// Chosen in the selector: show `file` on these outputs (all if `None`)
     /// from now on.
     Choose {
         outputs: Option<Vec<String>>,
         file: PathBuf,
+        handoff: Option<Handoff>,
     },
 }
 
@@ -152,6 +178,10 @@ impl Wallpaper {
     /// Config changed (or outputs did): bring every output in line with it.
     /// `advance` picks a new file for slideshows.
     pub fn sync(&mut self, cfg: &Config, advance: bool) -> Task<crate::app::Message> {
+        self.sync_with(cfg, advance, None)
+    }
+
+    fn sync_with(&mut self, cfg: &Config, advance: bool, handoff: Option<Handoff>) -> Task<crate::app::Message> {
         let mut tasks = Vec::new();
 
         // Outputs that went away, or lost their wallpaper.
@@ -180,69 +210,132 @@ impl Wallpaper {
                 let previous = slot.current.clone();
                 slot.current = pick(&src, previous.as_deref());
             }
-            tasks.push(self.apply(&output, cfg));
+            let handoff = handoff.as_ref().filter(|h| h.output == output);
+            tasks.push(self.apply(&output, cfg, handoff));
         }
         Task::batch(tasks)
     }
 
     /// Show the slot's current file with the right renderer.
-    fn apply(&mut self, output: &str, cfg: &Config) -> Task<crate::app::Message> {
+    fn apply(&mut self, output: &str, cfg: &Config, handoff: Option<&Handoff>) -> Task<crate::app::Message> {
+        let size = self.output_size(output).unwrap_or_default();
+        let fit = cfg.wallpaper.fit;
         let Some(slot) = self.slots.get_mut(output) else {
             return Task::none();
         };
         let Some(file) = slot.current.clone() else {
-            slot.stop_video();
+            slot.video = None;
+            slot.next_video = None;
+            slot.shown = None;
             return close_surface(slot, &mut self.surfaces);
         };
-        match kind(&file) {
-            Some(Kind::Video) => {
-                let running = slot.mpv.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-                if !running || slot_video_file(slot) != Some(&file) {
-                    slot.stop_video();
-                    match spawn_mpv(output, &file, &cfg.wallpaper.video_options) {
-                        Ok(child) => slot.mpv = Some(child),
-                        Err(e) => eprintln!("ariel: wallpaper: mpvpaper: {e}"),
-                    }
-                    slot.video_file = Some(file.clone());
-                    // Have the lock screen's still frame ready before it's needed.
-                    std::thread::spawn(move || {
-                        if let Err(e) = tiles::video_still(&file).and_then(|f| tiles::fit_within(&f, 2048)) {
-                            eprintln!("ariel: wallpaper: lock screen frame: {e}");
-                        }
-                    });
-                }
-                close_surface(slot, &mut self.surfaces)
-            }
-            Some(Kind::Image) => {
-                slot.stop_video();
-                slot.video_file = None;
-                let size = self
-                    .outputs
-                    .iter()
-                    .find(|(n, _)| n == output)
-                    .map_or((0, 0), |(_, s)| *s);
-                let fit = cfg.wallpaper.fit;
-                // Prepare tiles first (cached after the first time); the
-                // surface opens once they exist. Re-done on every apply so
-                // a changed fit or output size is picked up; cheap when cached.
-                let (output, file2) = (output.to_owned(), file.clone());
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || tiles::prepare(&file2, size.0, size.1, fit))
-                            .await
-                            .unwrap_or_else(|e| Err(e.to_string()))
-                    },
-                    move |result| {
-                        crate::app::Message::Wallpaper(Message::Prepared {
-                            output: output.clone(),
-                            file: file.clone(),
-                            result,
-                        })
-                    },
-                )
-            }
-            None => Task::none(),
+        let mut tasks = Vec::new();
+        slot.instant = handoff.is_some();
+        // Chosen again: there's nothing to wait for.
+        if handoff.is_some() && slot.shown.as_ref() == Some(&file) {
+            tasks.push(settled(output, &file));
         }
+        let still = match kind(&file) {
+            Some(Kind::Image) => {
+                // The old video plays on until the picture covers it.
+                slot.next_video = None;
+                slot.generation += 1;
+                true
+            }
+            Some(Kind::Video) => {
+                let plays = |v: &mut Option<Video>| v.as_mut().is_some_and(|v| v.file == file && v.running());
+                if plays(&mut slot.video) {
+                    slot.next_video = None;
+                    return Task::batch(tasks);
+                }
+                if plays(&mut slot.next_video) {
+                    return Task::batch(tasks);
+                }
+                let start = match handoff.and_then(|h| h.position) {
+                    Some(p) => format!("{:.2}", p + VIDEO_STARTUP),
+                    None => video::START.to_owned(),
+                };
+                match Video::play(output, &file, &start, &cfg.wallpaper.video_options, None) {
+                    Ok(v) => {
+                        slot.generation += 1;
+                        let (output, generation) = (output.to_owned(), slot.generation);
+                        tasks.push(Task::perform(video::playing(v.socket.clone()), move |()| {
+                            crate::app::Message::Wallpaper(Message::Playing {
+                                output: output.clone(),
+                                generation,
+                            })
+                        }));
+                        slot.next_video = Some(v);
+                    }
+                    Err(e) => eprintln!("ariel: wallpaper: mpvpaper: {e}"),
+                }
+                // Have the lock screen's still frame ready before it's needed.
+                let source = file.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = tiles::video_still(&source).and_then(|f| tiles::fit_within(&f, 2048)) {
+                        eprintln!("ariel: wallpaper: lock screen frame: {e}");
+                    }
+                });
+                true
+            }
+            None => false,
+        };
+        if !still {
+            return Task::batch(tasks);
+        }
+
+        // The preview looks the same and is there already.
+        if let Some(preview) = handoff.and_then(|h| h.preview.clone()) {
+            tasks.push(self.show_still(output, file.clone(), preview));
+            if is_video(&file) {
+                return Task::batch(tasks);
+            }
+        }
+        // Prepare tiles first (cached after the first time); the surface
+        // changes once they exist. Re-done on every apply so a changed fit
+        // or output size is picked up; cheap when cached.
+        let (output, source) = (output.to_owned(), file.clone());
+        tasks.push(Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let image = if is_video(&source) {
+                        tiles::video_still(&source)?
+                    } else {
+                        source
+                    };
+                    tiles::prepare_in_child(&image, size.0, size.1, fit)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            move |result| {
+                crate::app::Message::Wallpaper(Message::Prepared {
+                    output: output.clone(),
+                    file: file.clone(),
+                    result,
+                })
+            },
+        ));
+        Task::batch(tasks)
+    }
+
+    /// Give the still surface these tiles, opening it if need be. New
+    /// surfaces go above a playing video, and are see-through until loaded.
+    fn show_still(&mut self, output: &str, file: PathBuf, prepared: Prepared) -> Task<crate::app::Message> {
+        let Some(slot) = self.slots.get_mut(output) else {
+            return Task::none();
+        };
+        slot.prepared = Some((file, prepared));
+        if slot.surface.is_some() {
+            return Task::none();
+        }
+        let id = Id::unique();
+        slot.surface = Some(id);
+        self.surfaces.insert(id, output.to_owned());
+        Task::done(crate::app::Message::NewLayerShell {
+            settings: surface(output),
+            id,
+        })
     }
 
     pub fn closed(&mut self, id: Id) {
@@ -265,7 +358,7 @@ impl Wallpaper {
     pub fn update(&mut self, message: Message, cfg: &Config) -> Task<crate::app::Message> {
         match message {
             Message::Next => self.sync(cfg, true),
-            Message::Choose { outputs, file } => {
+            Message::Choose { outputs, file, handoff } => {
                 let outputs = outputs.unwrap_or_else(|| self.outputs.iter().map(|(n, _)| n.clone()).collect());
                 for output in outputs {
                     let over = configured(cfg, &output);
@@ -278,7 +371,7 @@ impl Wallpaper {
                     );
                 }
                 save_choices(&self.choices);
-                self.sync(cfg, false)
+                self.sync_with(cfg, false, handoff)
             }
             Message::Prepared { output, file, result } => {
                 let Some(slot) = self.slots.get_mut(&output) else {
@@ -288,25 +381,59 @@ impl Wallpaper {
                 if slot.current.as_ref() != Some(&file) {
                     return Task::none();
                 }
-                let prepared = match result {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("ariel: wallpaper: {e}");
-                        return Task::none();
-                    }
-                };
-                slot.prepared = Some((file, prepared));
-                if slot.surface.is_some() {
+                // The video is up already; its still would cover it.
+                if is_video(&file) && slot.next_video.is_none() {
                     return Task::none();
                 }
-                let id = Id::unique();
-                slot.surface = Some(id);
-                self.surfaces.insert(id, output.clone());
-                Task::done(crate::app::Message::NewLayerShell {
-                    settings: surface(&output),
-                    id,
-                })
+                match result {
+                    Ok(prepared) => self.show_still(&output, file, prepared),
+                    Err(e) => {
+                        eprintln!("ariel: wallpaper: {e}");
+                        // Don't leave the selector waiting for it.
+                        settled(&output, &file)
+                    }
+                }
             }
+            Message::Shown { output, file } => {
+                let Some(slot) = self.slots.get_mut(&output) else {
+                    return Task::none();
+                };
+                // A video's still frame isn't the wallpaper yet.
+                if slot.current.as_ref() != Some(&file) || is_video(&file) {
+                    return Task::none();
+                }
+                slot.video = None;
+                slot.shown = Some(file.clone());
+                settled(&output, &file)
+            }
+            Message::Playing { output, generation } => {
+                let Some(slot) = self.slots.get_mut(&output).filter(|s| s.generation == generation) else {
+                    return Task::none();
+                };
+                let Some(video) = slot.next_video.take() else {
+                    return Task::none();
+                };
+                let file = video.file.clone();
+                // Drops, and so stops, the old one.
+                slot.video = Some(video);
+                slot.shown = Some(file.clone());
+                Task::batch([
+                    settled(&output, &file),
+                    Task::perform(tokio_sleep(KEEP_STILL), move |()| {
+                        crate::app::Message::Wallpaper(Message::DropStill {
+                            output: output.clone(),
+                            generation,
+                        })
+                    }),
+                ])
+            }
+            Message::DropStill { output, generation } => match self.slots.get_mut(&output) {
+                Some(slot) if slot.generation == generation => {
+                    slot.prepared = None;
+                    close_surface(slot, &mut self.surfaces)
+                }
+                _ => Task::none(),
+            },
         }
     }
 
@@ -314,17 +441,21 @@ impl Wallpaper {
         self.surfaces.contains_key(&id)
     }
 
-    /// The tiles, each sized by its share of the screen so they meet
-    /// exactly at any scale.
-    pub fn view<'a, M: 'a>(&'a self, id: Id) -> Element<'a, M> {
-        let prepared = self
-            .surfaces
-            .get(&id)
-            .and_then(|o| self.slots.get(o))
-            .and_then(|s| s.prepared.as_ref());
-        match prepared {
-            Some((_, p)) => tiled(p),
-            None => iced::widget::Space::new().into(),
+    pub fn view(&self, id: Id) -> Element<'_, Message> {
+        let slot = self.surfaces.get(&id).and_then(|o| Some((o, self.slots.get(o)?)));
+        let Some((output, slot)) = slot else {
+            return iced::widget::Space::new().into();
+        };
+        let picture = slot.prepared.as_ref().map(|(_, p)| Picture::tiled(p));
+        let fade = Fade::new(picture, if slot.instant { Duration::ZERO } else { FADE });
+        match &slot.prepared {
+            Some((file, _)) => fade
+                .on_shown(Message::Shown {
+                    output: output.clone(),
+                    file: file.clone(),
+                })
+                .into(),
+            None => fade.into(),
         }
     }
 }
@@ -347,6 +478,19 @@ pub fn tiled<'a, M: 'a>(p: &Prepared) -> Element<'a, M> {
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// Tell the selector its choice is up.
+fn settled(output: &str, file: &Path) -> Task<crate::app::Message> {
+    Task::done(crate::app::Message::WallpaperSelector(selector::Message::Settled {
+        output: output.to_owned(),
+        file: file.to_owned(),
+    }))
+}
+
+/// Made lazily: a sleep needs a running runtime from its creation.
+async fn tokio_sleep(duration: Duration) {
+    tokio::time::sleep(duration).await;
 }
 
 /// `ariel __cache …`: the child process that makes selector thumbnails
@@ -400,10 +544,6 @@ impl Wallpaper {
             .or_else(|| self.slots.values().next())
             .and_then(|s| s.current.clone())
     }
-}
-
-fn slot_video_file(slot: &Slot) -> Option<&PathBuf> {
-    slot.video_file.as_ref()
 }
 
 fn close_surface(slot: &mut Slot, surfaces: &mut HashMap<Id, String>) -> Task<crate::app::Message> {
@@ -495,38 +635,6 @@ fn random(n: usize) -> usize {
     x ^= x >> 7;
     x ^= x << 17;
     (x % n as u64) as usize
-}
-
-fn spawn_mpv(output: &str, file: &Path, extra: &str) -> std::io::Result<Child> {
-    mpvpaper(output, file, extra, None)
-}
-
-/// mpvpaper on `output`, on the background layer, or on `layer` (the
-/// selector's preview, which doesn't auto-pause: it's under a mostly
-/// transparent overlay that might count as covering it).
-fn mpvpaper(output: &str, file: &Path, extra: &str, layer: Option<&str>) -> std::io::Result<Child> {
-    let options = format!("no-audio loop-file=inf panscan=1.0 hwdec=auto-safe {extra}");
-    let mut cmd = Command::new("mpvpaper");
-    match layer {
-        Some(layer) => cmd.arg("--layer").arg(layer),
-        None => cmd.arg("--auto-pause"),
-    };
-    cmd.arg("-o")
-        .arg(options.trim())
-        .arg(output)
-        .arg(file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // SAFETY: prctl is async-signal-safe, which is all pre_exec requires.
-    // Kills mpvpaper if ariel dies, so it never outlives the shell.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    cmd.spawn()
 }
 
 fn surface(output: &str) -> NewLayerShellSettings {

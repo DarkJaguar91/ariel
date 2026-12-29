@@ -40,7 +40,8 @@ src/
 ├── launcher/          app launcher (mod.rs) + ranking (matching.rs) + launch history/frecency (history.rs)
 ├── palette/           colours from the wallpaper: scheme.rs (picture → dark scheme), oklch.rs, umbriel_theme.rs (scheme → umbriel's `[colors]`), mod.rs (when to make and send it)
 ├── clipboard/         clipboard history picker (mod.rs, looks like the launcher) + the entries (history.rs, in memory only)
-├── wallpaper/         per-output wallpaper: stills drawn by ariel (tiles.rs pre-scales + tiles ≤2048 px), videos via mpvpaper
+├── wallpaper/         per-output wallpaper: stills drawn by ariel (tiles.rs pre-scales + tiles ≤1024 px), videos via mpvpaper (video.rs, with mpv's control socket)
+│   ├── fade.rs        widget that keeps a picture up until every tile of the next is loaded, then fades over
 │   └── selector/      full-screen picker: cards fanned like a hand (fan.rs, custom widget), live preview behind; choices in ~/.local/state/ariel/wallpaper.json
 ├── capture/           screenshots (umbriel captures → `ariel __screenshot` child → review overlay: Copy/Save) and recording (wf-recorder; slurp for areas)
 ├── lock/              `ariel lock`: separate ext-session-lock process (iced_sessionlock) + PAM (auth.rs)
@@ -162,7 +163,9 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - Testing without touching the owner's audio or players: a private `pulseaudio -n` with `module-null-sink` and a unix socket in the nested session's `XDG_RUNTIME_DIR` (`PULSE_SERVER`), plus `mpv --script=<mpvScripts.mpris>` on the private D-Bus.
 
 ## Gotchas
-- iced's image atlas (2048 px layers) silently draws nothing for some larger images. Wallpapers are pre-scaled to the output's exact pixel size and cut into ≤2048 px PNG tiles in `~/.cache/ariel/wallpaper/`, drawn by path so iced drops the CPU copy after upload. Scaling is serialized and followed by `malloc_trim`, otherwise RSS stays ~500 MB after decoding a 4K image.
+- iced's image atlas (2048 px layers) silently draws nothing for some larger images. Wallpapers are pre-scaled to the output's exact pixel size and cut into ≤1024 px PNG tiles in `~/.cache/ariel/wallpaper/`, drawn by path so iced drops the CPU copy after upload. A child does the scaling, one at a time. With 2048 px tiles scaled in the shell, private memory grew to ~370 MB over a dozen changes; now it stays at ~28 MB.
+- Changing wallpapers without a gap: iced draws nothing for an image that isn't loaded yet, so never swap handles directly (it showed an empty screen for up to ~0.9 s). `Fade` asks `measure_image` until all tiles are there. It doesn't fade over see-through: iced and umbriel blend differently, which flickers. On apply the selector's cards close but its preview stays (`leaving`) until the wallpaper sends `Settled`; the wallpaper starts from the preview's tiles, so it needn't wait for scaling. A video plays above its own still frame, continuing where the preview was (`time-pos` over mpv's socket), and the old one stops once the new one moves.
+- Checking transitions: record a nested session with wf-recorder while a script switches between plainly coloured pictures and videos, then classify a patch of every frame (ffmpeg `crop,scale=1:1`). Any dark or old-coloured frame is a gap.
 - Lock screen can't be screenshotted (umbriel blanks capture while locked). Test the locker in a nested umbriel (`umbriel -c <empty.toml>`, new `wayland-N`); it runs headless here.
 - Don't `pkill -f <word>` in a shell whose own command line contains that word.
 - PAM bindings (pam-sys) use bindgen: the flake adds `rustPlatform.bindgenHook` and `linux-pam`.
@@ -227,6 +230,7 @@ Ideas: popups via iced_layershell `NewPopUp`.
 - Hotplug: the bar for a newly connected output can open on another output (seen with virtual outputs, 2026-12-28). `sync_bars` runs on umbriel's `outputs` event, sometimes before layershellev has the new `wl_output`'s name in `xdg_info_cache`; `OutputOption::OutputName` then resolves to `None` and the compositor picks.
 
 ## Unverified so far
+- Gapless wallpaper changes: every frame checked in a nested umbriel at 2880×1800, scale 1.33 (pictures and videos, from the selector and from config edits, Enter pressed at once). Not checked: several outputs, slideshows, `contain` fit.
 - Wallpaper colours: checked in a nested umbriel (images, a video, own colours, turning each part off) and on a contact sheet of the owner's 62 wallpapers. Not checked: several outputs, the lock screen's colours, umbriel's tabs/title bars/overview by eye.
 - Media: checked in a nested session with mpv on a private PulseAudio: widget, tab, controls, seeking, two players, output switch. Web covers checked against a local server. On the real machine only reading PipeWire's monitor was checked (with parec). Not recorded as tried: Firefox, Spotify.
 - Clipboard: picker tried by the owner on the real screen ("looks good"). Auto-paste confirmed by the owner, and checked in a nested umbriel with kitty and a GTK entry (Enter, click, pointer over another window, target closed); which apps the owner tried isn't recorded, so browsers, Electron and X11 apps may be untested. Also checked in a nested umbriel with wl-copy/wl-paste and `wtype` keys: text, images, files, secrets skipped, search, Enter/arrows/Esc/Shift+Delete, clicks, limits. Not checked: real apps (browser images, file managers, KeePassXC/Bitwarden), X11 apps.

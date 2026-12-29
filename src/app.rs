@@ -542,7 +542,7 @@ impl App {
             return self.idle.view(&self.config);
         }
         if self.wallpaper.owns(id) {
-            return self.wallpaper.view(id);
+            return self.wallpaper.view(id).map(Message::Wallpaper);
         }
         if self.screenshot.window() == Some(id) {
             return self.screenshot.view(&self.config).map(Message::Screenshot);

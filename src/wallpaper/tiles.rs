@@ -1,9 +1,10 @@
 //! Prepare a still wallpaper for one output: scale it once to the output's
 //! exact pixel size (cover / contain / fill), and cut it into tiles of at
-//! most 2048 px, saved as PNGs under `$XDG_CACHE_HOME/ariel/wallpaper/`.
+//! most 1024 px, saved as PNGs under `$XDG_CACHE_HOME/ariel/wallpaper/`.
 //!
 //! Why tiles: iced's texture atlas works in 2048 px layers and silently
 //! draws nothing for some larger images, and a 2880×1800 screen is larger.
+//! Smaller still to suit how iced uploads them (see [`TILE`]).
 //! Why files: an image handle made from a path lets iced decode it, upload
 //! it and then drop the CPU copy; a handle made from pixels in memory would
 //! keep ~20 MB per screen alive in our own state.
@@ -19,13 +20,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const TILE: u32 = 2048;
-/// The selector's previews use smaller tiles. iced uploads images through
-/// a staging belt of 4 MiB chunks and keeps every chunk it ever made for
-/// reuse; an image larger than a chunk gets a new chunk its own size, and
-/// on the GL backend that's heap memory kept for good (~80 MB after
-/// browsing a few differently sized previews). 1024² RGBA is exactly 4 MiB.
-const PREVIEW_TILE: u32 = 1024;
+/// iced uploads images through a staging belt of 4 MiB chunks and keeps
+/// every chunk it ever made for reuse; an image larger than a chunk gets a
+/// new chunk its own size, and on the GL backend that's heap memory kept
+/// for good (~80 MB after a few differently sized pictures). 1024² RGBA is
+/// exactly 4 MiB.
+const TILE: u32 = 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tile {
@@ -55,7 +55,7 @@ fn key(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> String {
         meta.len().hash(&mut h);
         meta.modified().ok().hash(&mut h);
     }
-    (width, height, fit as u8).hash(&mut h);
+    (width, height, fit as u8, TILE).hash(&mut h);
     format!("{:016x}", h.finish())
 }
 
@@ -87,8 +87,26 @@ fn layout(dir: &Path, width: u32, height: u32, tile: u32, ext: &str) -> Prepared
     Prepared { rows }
 }
 
+/// Blocking: tiles of `src` for a `width`×`height` output, made by a child
+/// process unless cached (see [`thumbnail_in_child`]).
+pub fn prepare_in_child(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> Result<Prepared, String> {
+    if width == 0 || height == 0 {
+        return Err("output has no size yet".into());
+    }
+    let dir = cache_dir().join(key(src, width, height, fit));
+    if !dir.join("done").exists() {
+        // One at a time: decoding and scaling a 4K image briefly needs
+        // ~100 MB, and several outputs at once would multiply that.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (w, h) = (width.to_string(), height.to_string());
+        child(&["wallpaper", &src.to_string_lossy(), flag(false), &w, &h, fit_name(fit)])?;
+    }
+    Ok(layout(&dir, width, height, TILE, "png"))
+}
+
 /// Blocking: decode, scale and write tiles (or reuse cached ones).
-pub fn prepare(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> Result<Prepared, String> {
+fn prepare(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> Result<Prepared, String> {
     if width == 0 || height == 0 {
         return Err("output has no size yet".into());
     }
@@ -97,18 +115,7 @@ pub fn prepare(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> Result
     if dir.join("done").exists() {
         return Ok(prepared);
     }
-    // One at a time: decoding and scaling a 4K image briefly needs ~100 MB,
-    // and doing several outputs at once multiplies that peak.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    if dir.join("done").exists() {
-        return Ok(prepared);
-    }
-    let result = render(src, &dir, &prepared, width, height, fit);
-    // glibc keeps freed blocks this size around; hand them back.
-    // SAFETY: malloc_trim only releases free memory.
-    unsafe { libc::malloc_trim(0) };
-    result.map(|()| prepared)
+    render(src, &dir, &prepared, width, height, fit).map(|()| prepared)
 }
 
 fn render(
@@ -328,7 +335,7 @@ fn child(args: &[&str]) -> Result<(), String> {
 }
 
 /// `ariel __cache thumbnail <src> <video 0|1> <w> <h>` or
-/// `ariel __cache preview <src> <video 0|1> <w> <h> <fit>`: make one cached
+/// `ariel __cache preview|wallpaper <src> <video 0|1> <w> <h> <fit>`: make one cached
 /// file and exit; or `ariel __cache scheme <src> <image>`. Only the shell
 /// runs this.
 pub fn child_main(args: &[String]) -> std::process::ExitCode {
@@ -341,13 +348,17 @@ pub fn child_main(args: &[String]) -> std::process::ExitCode {
         let (src, video) = (Path::new(arg(1)?), arg(2)? == "1");
         match arg(0)? {
             "thumbnail" => thumbnail(src, video, num(3)?, num(4)?).map(drop),
-            "preview" => {
+            job @ ("preview" | "wallpaper") => {
                 let fit = match arg(5)? {
                     "contain" => WallpaperFit::Contain,
                     "fill" => WallpaperFit::Fill,
                     _ => WallpaperFit::Cover,
                 };
-                preview(src, video, num(3)?, num(4)?, fit).map(drop)
+                if job == "preview" {
+                    preview(src, video, num(3)?, num(4)?, fit).map(drop)
+                } else {
+                    prepare(src, num(3)?, num(4)?, fit).map(drop)
+                }
             }
             other => Err(format!("unknown cache job {other:?}")),
         }
@@ -400,7 +411,7 @@ fn thumbnail(src: &Path, video: bool, width: u32, height: u32) -> Result<PathBuf
 
 /// Blocking: what `src` (a video's still frame) looks like as the
 /// wallpaper of a `width`×`height` output, as JPEG tiles of at most
-/// `PREVIEW_TILE` px, cached. The selector draws it behind the cards.
+/// `TILE` px, cached. The selector draws it behind the cards.
 fn preview(src: &Path, video: bool, width: u32, height: u32, fit: WallpaperFit) -> Result<Prepared, String> {
     if width == 0 || height == 0 {
         return Err("output has no size yet".into());
@@ -430,7 +441,7 @@ fn preview(src: &Path, video: bool, width: u32, height: u32, fit: WallpaperFit) 
 
 fn preview_layout(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> (PathBuf, Prepared) {
     let dir = cache_dir().join("previews").join(key(src, width, height, fit));
-    let prepared = layout(&dir, width, height, PREVIEW_TILE, "jpg");
+    let prepared = layout(&dir, width, height, TILE, "jpg");
     (dir, prepared)
 }
 
@@ -452,7 +463,7 @@ fn save_jpeg(img: &image::RgbImage, path: &Path, quality: u8) -> Result<(), Stri
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-/// A screenshot cut into PNG tiles of at most `PREVIEW_TILE` px in `dir`,
+/// A screenshot cut into PNG tiles of at most `TILE` px in `dir`,
 /// for the review overlay to draw at full size (lossless, so text stays
 /// sharp). Blocking; run by the `ariel __screenshot` child.
 pub fn cut_screenshot(src: &Path, dir: &Path) -> Result<Prepared, String> {
@@ -473,7 +484,7 @@ pub fn cut_screenshot(src: &Path, dir: &Path) -> Result<Prepared, String> {
 
 /// Where [`cut_screenshot`] put the tiles of a `width`×`height` image.
 pub fn screenshot_tiles(dir: &Path, width: u32, height: u32) -> Prepared {
-    layout(dir, width, height, PREVIEW_TILE, "png")
+    layout(dir, width, height, TILE, "png")
 }
 
 /// Decode by content, not extension: some downloads are JPEGs named
@@ -525,17 +536,15 @@ mod tests {
 
     #[test]
     fn span_sizes() {
-        assert_eq!(spans(1800, TILE), vec![1800]);
-        assert_eq!(spans(2048, TILE), vec![2048]);
-        assert_eq!(spans(2880, TILE), vec![2048, 832]);
-        assert_eq!(spans(5000, TILE), vec![2048, 2048, 904]);
-        assert_eq!(spans(1800, PREVIEW_TILE), vec![1024, 776]);
+        assert_eq!(spans(1024, TILE), vec![1024]);
+        assert_eq!(spans(1800, TILE), vec![1024, 776]);
+        assert_eq!(spans(2880, TILE), vec![1024, 1024, 832]);
     }
 
     #[test]
     fn layout_covers_everything() {
         let p = layout(Path::new("/x"), 2880, 1800, TILE, "png");
-        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows.len(), 2);
         assert_eq!(p.rows[0].iter().map(|t| t.width).sum::<u32>(), 2880);
     }
 
@@ -550,7 +559,7 @@ mod tests {
             .save(&src)
             .unwrap();
         let p = prepare(&src, 2100, 100, WallpaperFit::Cover).unwrap();
-        assert_eq!(p.rows[0].len(), 2);
+        assert_eq!(p.rows[0].len(), 3);
         assert!(p.rows[0].iter().all(|t| t.path.exists()));
         // Second call reuses the cache.
         assert_eq!(prepare(&src, 2100, 100, WallpaperFit::Cover).unwrap(), p);
