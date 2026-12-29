@@ -439,6 +439,13 @@ fn preview(src: &Path, video: bool, width: u32, height: u32, fit: WallpaperFit) 
     result.map(|()| prepared)
 }
 
+/// Forget a preview made of a picture that won't be needed again.
+pub fn drop_preview(p: &Prepared) {
+    if let Some(dir) = p.rows.first().and_then(|r| r.first()).and_then(|t| t.path.parent()) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 fn preview_layout(src: &Path, width: u32, height: u32, fit: WallpaperFit) -> (PathBuf, Prepared) {
     let dir = cache_dir().join("previews").join(key(src, width, height, fit));
     let prepared = layout(&dir, width, height, TILE, "jpg");

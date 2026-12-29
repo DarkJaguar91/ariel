@@ -23,6 +23,7 @@ use iced_layershell::daemon;
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 
 fn main() -> std::process::ExitCode {
+    prepare_graphics();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("msg") => return ipc::client(&args[1..]),
@@ -40,6 +41,23 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// Have Mesa offer the ordinary 8-bit format first on Vulkan.
+///
+/// iced takes the first one, which was a 10-bit colour format with 2 bits
+/// of alpha: every see-through part of the shell was rounded to thirds, so
+/// the bar was solid and fades jumped.
+fn prepare_graphics() {
+    let set = |name: &str, value: &str| {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: called first thing in `main`, with no other threads.
+            unsafe { std::env::set_var(name, value) };
+        }
+    };
+    set("vk_wsi_force_bgra8_unorm_first", "true");
+    // Otherwise Mesa announces the line above for every surface.
+    set("MESA_DEBUG", "silent");
 }
 
 /// Async workers for iced's tokio runtime. Its default is one per CPU (32 on

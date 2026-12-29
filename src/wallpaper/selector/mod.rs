@@ -7,6 +7,11 @@
 //! the middle, and Enter or clicking the middle card applies it. Esc
 //! leaves everything as it was.
 //!
+//! On the way in the preview fades over the windows while the hand rises
+//! from the bottom; on the way out the hand sinks and the preview fades
+//! away. A playing video can't fade, so a still of its current frame takes
+//! its place first.
+//!
 //! Thumbnails are made one at a time in the background, nearest the
 //! selection first, and cached, so later opens are instant. The
 //! full-screen preview is the picture scaled to the output with the
@@ -42,8 +47,12 @@ const BACKGROUND_NAMESPACE: &str = "ariel-wallpaper-selector-background";
 const PREVIEW_DELAY: Duration = Duration::from_millis(140);
 /// Between one card's picture and the next.
 const FADE: Duration = Duration::from_millis(120);
-/// If the wallpaper doesn't report back, leave anyway.
+/// The preview appearing over the windows, and going away.
+const REVEAL: Duration = Duration::from_millis(340);
+/// If something doesn't report back, leave anyway: after applying (the
+/// wallpaper has to load), and otherwise.
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(9);
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 enum Thumb {
@@ -84,6 +93,14 @@ pub struct Selector {
     /// Applied, cards gone: the preview stays up until the wallpaper under
     /// it shows this file.
     leaving: Option<PathBuf>,
+    /// On the way out: the cards are sinking or gone.
+    closing: bool,
+    /// The preview is fading out.
+    hiding: bool,
+    /// It has: only the cards may be left.
+    hidden: bool,
+    /// The video's last frame, to fade out in its place.
+    frame: Option<Prepared>,
     /// Bumped on every selection change, to drop stale preview timers.
     preview_generation: u64,
     /// Bumped on every open, to drop results meant for an earlier one.
@@ -116,7 +133,15 @@ pub enum Message {
         output: String,
         file: PathBuf,
     },
-    /// Waited long enough for `Settled`.
+    /// The cards have sunk out of the screen.
+    CardsGone,
+    /// The preview has faded out.
+    Hidden,
+    /// A still of the video's current frame, if that worked.
+    Frozen(u64, Option<Prepared>),
+    /// And it's on screen, so the video can go.
+    FrameShown,
+    /// Waited long enough.
     LeaveAnyway(u64),
     PreviewDue(u64),
     Preview {
@@ -145,13 +170,13 @@ impl Selector {
     }
 
     pub fn is_open(&self) -> bool {
-        self.window.is_some()
+        self.window.is_some() && !self.closing
     }
 
     /// Either surface going means the selector is done.
     pub fn closed(&mut self, id: window::Id) -> Task<app::Message> {
         // The cards went on purpose; the preview follows when it's time.
-        if self.leaving.is_some() && self.background != Some(id) {
+        if self.closing && self.background != Some(id) {
             return Task::none();
         }
         if self.window == Some(id) || self.background == Some(id) {
@@ -192,9 +217,9 @@ impl Selector {
 
     pub fn update(&mut self, message: Message, cfg: &Config, opening: Opening<'_>) -> Task<app::Message> {
         match message {
-            Message::Toggle if self.is_open() => self.close(),
+            Message::Toggle if self.is_open() => self.leave(None),
             Message::Toggle => self.open(cfg, opening),
-            Message::Close => self.close(),
+            Message::Close => self.leave(None),
             Message::Move(by) => {
                 let n = self.entries.len() as i32;
                 if n == 0 {
@@ -227,12 +252,45 @@ impl Selector {
             }
             Message::Settled { output, file } => {
                 if self.leaving.as_ref() == Some(&file) && self.output.as_ref() == Some(&output) {
-                    self.close()
+                    self.leaving = None;
+                    self.hide()
                 } else {
                     Task::none()
                 }
             }
-            Message::LeaveAnyway(session) if session == self.session && self.leaving.is_some() => self.close(),
+            Message::CardsGone => {
+                let window = self.window.take().map_or_else(Task::none, window::close);
+                Task::batch([window, self.finish()])
+            }
+            Message::Hidden => {
+                self.hidden = true;
+                self.finish()
+            }
+            Message::Frozen(session, frame) if session == self.session && self.closing => {
+                match frame {
+                    // Goes once the frame is up.
+                    Some(frame) => self.frame = Some(frame),
+                    None => {
+                        self.video = None;
+                        self.hiding = true;
+                    }
+                }
+                Task::none()
+            }
+            Message::Frozen(_, frame) => {
+                if let Some(frame) = frame {
+                    tiles::drop_preview(&frame);
+                }
+                Task::none()
+            }
+            Message::FrameShown => {
+                if self.closing && self.frame.is_some() {
+                    self.video = None;
+                    self.hiding = true;
+                }
+                Task::none()
+            }
+            Message::LeaveAnyway(session) if session == self.session && self.closing => self.close(),
             Message::LeaveAnyway(_) => Task::none(),
             Message::PreviewDue(generation) if generation == self.preview_generation => {
                 self.play_video(cfg);
@@ -336,7 +394,76 @@ impl Selector {
         }
     }
 
-    /// Close both surfaces and forget everything; the next open scans again.
+    /// Start leaving: the cards sink, and the preview fades out, at once or,
+    /// after choosing `file`, when that's on screen underneath.
+    fn leave(&mut self, file: Option<PathBuf>) -> Task<app::Message> {
+        let (Some(cards), Some(_)) = (self.window, self.background) else {
+            return self.close();
+        };
+        self.closing = true;
+        self.leaving = file;
+        let limit = if self.leaving.is_some() {
+            LEAVE_TIMEOUT
+        } else {
+            CANCEL_TIMEOUT
+        };
+        let session = self.session;
+        let hide = if self.leaving.is_none() {
+            self.hide()
+        } else {
+            Task::none()
+        };
+        Task::batch([
+            // The windows can have the keyboard back already.
+            Task::done(app::Message::KeyboardInteractivityChange {
+                id: cards,
+                keyboard_interactivity: KeyboardInteractivity::None,
+            }),
+            hide,
+            Task::perform(async move { tokio::time::sleep(limit).await }, move |()| {
+                app::Message::WallpaperSelector(Message::LeaveAnyway(session))
+            }),
+        ])
+    }
+
+    /// Fade the preview out; a playing video is replaced by a still first.
+    fn hide(&mut self) -> Task<app::Message> {
+        let Some(video) = &self.video else {
+            self.hiding = true;
+            return Task::none();
+        };
+        let (socket, session, (w, h)) = (video.socket.clone(), self.session, self.size);
+        let file = socket.with_extension("jpg");
+        Task::perform(
+            async move {
+                let frozen = video::freeze(socket, file.clone()).await;
+                let source = file.clone();
+                let tiles = match frozen {
+                    // Videos always fill the screen, whatever the fit.
+                    Some(()) => blocking(move || tiles::preview_in_child(&source, false, w, h, WallpaperFit::Cover))
+                        .await
+                        .inspect_err(|e| eprintln!("ariel: wallpaper selector: last frame: {e}"))
+                        .ok(),
+                    None => None,
+                };
+                let _ = std::fs::remove_file(file);
+                tiles
+            },
+            move |frame| app::Message::WallpaperSelector(Message::Frozen(session, frame)),
+        )
+    }
+
+    /// Done once both the cards and the preview are gone.
+    fn finish(&mut self) -> Task<app::Message> {
+        if self.closing && self.hidden && self.window.is_none() {
+            self.close()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Close both surfaces at once and forget everything; the next open
+    /// scans again.
     fn close(&mut self) -> Task<app::Message> {
         let windows = [self.window.take(), self.background.take()];
         self.session += 1;
@@ -344,6 +471,12 @@ impl Selector {
         self.video = None;
         self.working = false;
         self.leaving = None;
+        self.closing = false;
+        self.hiding = false;
+        self.hidden = false;
+        if let Some(frame) = self.frame.take() {
+            tiles::drop_preview(&frame);
+        }
         self.entries = Vec::new();
         Task::batch(windows.into_iter().flatten().map(window::close))
     }
@@ -410,15 +543,7 @@ impl Selector {
         if self.output.is_none() || self.background.is_none() {
             return Task::batch([choose, self.close()]);
         }
-        self.leaving = Some(file);
-        let session = self.session;
-        Task::batch([
-            choose,
-            self.window.take().map_or_else(Task::none, window::close),
-            Task::perform(async { tokio::time::sleep(LEAVE_TIMEOUT).await }, move |()| {
-                app::Message::WallpaperSelector(Message::LeaveAnyway(session))
-            }),
-        ])
+        Task::batch([choose, self.leave(Some(file))])
     }
 
     /// Start on the missing thumbnail nearest the selection, if none is
@@ -484,7 +609,12 @@ impl Selector {
             },
             _ => None,
         };
-        Fade::new(picture, FADE).into()
+        let fade = match &self.frame {
+            // Exactly what the video shows, so no fade between them.
+            Some(frame) => Fade::new(Some(Picture::tiled(frame)), Duration::ZERO).on_shown(Message::FrameShown),
+            None => Fade::new(picture, FADE),
+        };
+        fade.reveal(!self.hiding, REVEAL, Message::Hidden).into()
     }
 
     /// The cards and hints, over a transparent background.
@@ -513,28 +643,24 @@ impl Selector {
             if e.video { format!("\u{f0567}  {name}") } else { name }
         });
         let fan = fan::Fan::new(cards, self.selected, cfg, Message::Clicked, Message::Move).title(title);
-
-        let top: Element<'_, Message> = if self.entries.is_empty() {
+        if self.closing {
+            return fan.leave(Message::CardsGone).into();
+        }
+        if self.entries.is_empty() {
             let dirs = format!("No wallpapers in {} or {}", cfg.wallpaper.images, cfg.wallpaper.videos);
-            container(
+            return container(
                 column![hint(dirs, cfg, 1.2), hint("Esc to close".into(), cfg, 1.0)]
                     .spacing(6)
                     .align_x(iced::Alignment::Center),
             )
             .center(Length::Fill)
-            .into()
-        } else {
-            let mut keys = String::from("←  →  browse    Enter  apply    Esc  cancel");
-            if self.multiple_outputs {
-                keys.push_str("    Shift+Enter  all screens");
-            }
-            container(hint(keys, cfg, 1.0))
-                .center_x(Length::Fill)
-                .padding(24)
-                .into()
-        };
-
-        stack![fan, top].into()
+            .into();
+        }
+        let mut keys = String::from("←  →  browse    Enter  apply    Esc  cancel");
+        if self.multiple_outputs {
+            keys.push_str("    Shift+Enter  all screens");
+        }
+        fan.hint(keys).into()
     }
 }
 

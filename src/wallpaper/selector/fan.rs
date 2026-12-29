@@ -8,6 +8,9 @@
 //! selected index on every redraw and asks for another frame until it
 //! arrives, so the app only ever deals in whole indexes.
 //!
+//! The hand rises from below the screen when it first appears, the middle
+//! card leading, and sinks back out when told to leave.
+//!
 //! iced can't rotate quads, so card frames and shadows are triangle meshes
 //! built here (with a soft fringe for antialiasing), and thumbnails are
 //! images drawn with iced's own rotation. Each card gets its own layer,
@@ -41,6 +44,11 @@ const LEAN: f32 = 1.5;
 /// Per-second rate the hand closes the distance to its target.
 const SPEED: f32 = 14.0;
 const HOVER_SPEED: f32 = 18.0;
+/// Seconds a card takes to rise and to sink, and how much later each card
+/// starts than its neighbour nearer the middle.
+const RISE: f32 = 0.42;
+const SINK: f32 = 0.28;
+const STAGGER: f32 = 0.028;
 
 pub struct Card {
     pub image: Option<image::Handle>,
@@ -60,6 +68,9 @@ pub struct Fan<'a, Message> {
     cards: Vec<Card>,
     selected: usize,
     title: Option<String>,
+    hint: Option<String>,
+    /// Sent once the hand has sunk out of sight; set means it's leaving.
+    on_gone: Option<Message>,
     on_click: Box<dyn Fn(usize) -> Message + 'a>,
     on_scroll: Box<dyn Fn(i32) -> Message + 'a>,
     colors: Colors,
@@ -80,6 +91,8 @@ impl<'a, Message> Fan<'a, Message> {
             cards,
             selected,
             title: None,
+            hint: None,
+            on_gone: None,
             on_click: Box::new(on_click),
             on_scroll: Box::new(on_scroll),
             colors: Colors {
@@ -99,6 +112,18 @@ impl<'a, Message> Fan<'a, Message> {
         self.title = title;
         self
     }
+
+    /// Muted line at the top of the screen.
+    pub fn hint(mut self, hint: String) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    /// Sink out of the screen, then send `on_gone`. Input is ignored.
+    pub fn leave(mut self, on_gone: Message) -> Self {
+        self.on_gone = Some(on_gone);
+        self
+    }
 }
 
 struct State {
@@ -114,6 +139,10 @@ struct State {
     last_frame: Option<Instant>,
     /// Touchpad scrolling, in pixels not yet turned into a step.
     scroll: f32,
+    /// Seconds since the hand began to rise, or to sink.
+    clock: f32,
+    leaving: bool,
+    gone: bool,
 }
 
 impl State {
@@ -130,7 +159,29 @@ impl State {
             hovered: None,
             last_frame: None,
             scroll: 0.0,
+            clock: 0.0,
+            leaving: false,
+            gone: false,
         }
+    }
+
+    /// How far below its place something `steps` cards from the middle is:
+    /// 0 there, 1 out of sight.
+    fn below(&self, steps: f32) -> f32 {
+        let late = steps.min(SIDE as f32 + 1.0) * STAGGER;
+        if self.leaving {
+            // The outermost go first, and everything speeds up.
+            let late = (SIDE as f32 + 1.0) * STAGGER - late;
+            ((self.clock - late) / SINK).clamp(0.0, 1.0).powi(2)
+        } else {
+            // Fast at first, settling gently.
+            (1.0 - (self.clock - late) / RISE).clamp(0.0, 1.0).powi(3)
+        }
+    }
+
+    /// Whether the hand is still on its way in or out.
+    fn travelling(&self) -> bool {
+        self.clock < STAGGER * (SIDE as f32 + 1.0) + if self.leaving { SINK } else { RISE }
     }
 }
 
@@ -209,6 +260,11 @@ impl Arc {
         }
     }
 
+    /// How far down puts every card out of sight, shadows too.
+    fn drop(&self, bounds: Rectangle) -> f32 {
+        bounds.y + bounds.height - self.selected_top() + self.height * 0.2
+    }
+
     /// Top of the selected card, once in place.
     fn selected_top(&self) -> f32 {
         self.pivot.y - self.radius - self.lift - self.height * (1.0 + ZOOM) / 2.0
@@ -246,15 +302,18 @@ impl Placed {
 
 impl<Message> Fan<'_, Message> {
     /// Cards worth drawing, back to front.
-    /// Cards worth drawing, back to front.
-    fn visible(&self, state: &State, arc: &Arc) -> Vec<(usize, Placed)> {
+    fn visible(&self, state: &State, arc: &Arc, bounds: Rectangle) -> Vec<(usize, Placed)> {
         let n = self.cards.len();
         state
             .order
             .iter()
             .map(|&i| (i, offset(i, state.position, n)))
             .filter(|(_, d)| d.abs() < arc.side + 1.0)
-            .map(|(i, d)| (i, arc.place(d, state.hover.get(i).copied().unwrap_or(0.0))))
+            .map(|(i, d)| {
+                let mut placed = arc.place(d, state.hover.get(i).copied().unwrap_or(0.0));
+                placed.center.y += state.below(d.abs()) * arc.drop(bounds);
+                (i, placed)
+            })
             .collect()
     }
 
@@ -267,8 +326,11 @@ impl<Message> Fan<'_, Message> {
         restack(&mut state.order, state.position, self.cards.len());
     }
 
-    fn card_at(&self, state: &State, arc: &Arc, p: Point) -> Option<usize> {
-        self.visible(state, arc)
+    fn card_at(&self, state: &State, arc: &Arc, bounds: Rectangle, p: Point) -> Option<usize> {
+        if self.on_gone.is_some() {
+            return None;
+        }
+        self.visible(state, arc, bounds)
             .into_iter()
             .rev()
             .find(|(_, placed)| placed.opacity > 0.5 && placed.contains(p))
@@ -277,16 +339,29 @@ impl<Message> Fan<'_, Message> {
 
     /// Advance the animation; true while anything is still moving.
     fn step(&self, state: &mut State, now: Instant) -> bool {
-        let n = self.cards.len();
-        if n == 0 {
-            return false;
-        }
         let dt = state
             .last_frame
             .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32())
             .min(1.0 / 20.0);
         let mut moving = false;
 
+        let leaving = self.on_gone.is_some();
+        if leaving != state.leaving {
+            // From wherever it got to on the way in.
+            let below = state.below(0.0);
+            state.leaving = leaving;
+            state.clock = if leaving { below.sqrt() * SINK } else { 0.0 };
+        }
+        if state.travelling() {
+            state.clock += dt;
+            moving = true;
+        }
+
+        let n = self.cards.len();
+        if n == 0 {
+            state.last_frame = moving.then_some(now);
+            return moving;
+        }
         let to_go = -offset(self.selected, state.position, n);
         if to_go.abs() > 0.001 {
             state.position = (state.position - to_go * (1.0 - (-dt * SPEED).exp())).rem_euclid(n as f32);
@@ -314,7 +389,7 @@ impl<Message> Fan<'_, Message> {
     }
 }
 
-impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> {
+impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -359,9 +434,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
                 if moving {
                     shell.request_redraw();
                 }
+                if let Some(message) = &self.on_gone
+                    && !state.travelling()
+                    && !std::mem::replace(&mut state.gone, true)
+                {
+                    shell.publish(message.clone());
+                }
             }
+            // On its way out: nothing to click.
+            Event::Mouse(_) if self.on_gone.is_some() => {}
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.travelling() => {}
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let hovered = cursor.position().and_then(|p| self.card_at(state, &arc, p));
+                let hovered = cursor.position().and_then(|p| self.card_at(state, &arc, bounds, p));
                 if hovered != state.hovered {
                     state.hovered = hovered;
                     shell.request_redraw();
@@ -372,7 +456,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(i) = cursor.position().and_then(|p| self.card_at(state, &arc, p)) {
+                if let Some(i) = cursor.position().and_then(|p| self.card_at(state, &arc, bounds, p)) {
                     shell.publish((self.on_click)(i));
                     shell.capture_event();
                 }
@@ -414,8 +498,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
         _renderer: &iced::Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
-        let arc = Arc::new(layout.bounds(), self.cards.len());
-        match cursor.position().and_then(|p| self.card_at(state, &arc, p)) {
+        let bounds = layout.bounds();
+        let arc = Arc::new(bounds, self.cards.len());
+        match cursor.position().and_then(|p| self.card_at(state, &arc, bounds, p)) {
             Some(_) => mouse::Interaction::Pointer,
             None => mouse::Interaction::default(),
         }
@@ -440,7 +525,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
             let mut m = Builder::default();
             let top = bounds.y + bounds.height * 0.45;
             let clear = Color::from_rgba(0.0, 0.0, 0.0, 0.0);
-            let dark = Color::from_rgba(0.0, 0.0, 0.0, 0.55);
+            let dark = Color::from_rgba(0.0, 0.0, 0.0, 0.55 * (1.0 - state.below(0.0)));
             let a = m.vertex(Point::new(bounds.x, top), clear);
             let b = m.vertex(Point::new(bounds.x + bounds.width, top), clear);
             let c = m.vertex(Point::new(bounds.x + bounds.width, bounds.y + bounds.height), dark);
@@ -449,7 +534,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
             m.draw(r, bounds);
         });
 
-        for (i, p) in self.visible(state, &arc) {
+        for (i, p) in self.visible(state, &arc, bounds) {
             if p.opacity <= 0.0 {
                 continue;
             }
@@ -477,14 +562,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
                 // The frame: accent on the selected card.
                 let frame = mix(self.colors.frame, self.colors.accent, p.focus);
                 m.rounded_rect(&at, hw + border, hh + border, RADIUS, fade(frame), 1.0);
-                if card.image.is_none() {
-                    let fill = if card.failed {
-                        self.colors.failed
-                    } else {
-                        self.colors.placeholder
-                    };
-                    m.rounded_rect(&at, hw, hh, RADIUS - border, fade(fill), 1.0);
-                }
+                // Under the picture too, which takes a moment to load.
+                let fill = if card.failed {
+                    self.colors.failed
+                } else {
+                    self.colors.placeholder
+                };
+                m.rounded_rect(&at, hw, hh, RADIUS - border, fade(fill), 1.0);
                 m.draw(r, bounds);
 
                 if let Some(handle) = &card.image {
@@ -532,10 +616,33 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Message> 
             }
         }
 
+        if let Some(hint) = &self.hint {
+            renderer.with_layer(bounds, |r| {
+                let size = self.font_size;
+                // Comes down from the top while the cards rise.
+                let y = bounds.y + 24.0 + size * 0.65 - state.below(0.0) * (24.0 + size * 2.0);
+                let text = text::Text {
+                    content: hint.clone(),
+                    bounds: Size::new(bounds.width * 0.9, size * 2.0),
+                    size: Pixels(size),
+                    line_height: text::LineHeight::default(),
+                    font: self.font,
+                    align_x: text::Alignment::Center,
+                    align_y: alignment::Vertical::Center,
+                    shaping: text::Shaping::Advanced,
+                    wrapping: text::Wrapping::None,
+                };
+                let at = Point::new(bounds.center_x(), y);
+                let shadow = Color::from_rgba(0.0, 0.0, 0.0, 0.7);
+                r.fill_text(text.clone(), at + Vector::new(1.0, 1.0), shadow, bounds);
+                r.fill_text(text, at, Color::from_rgba(1.0, 1.0, 1.0, 0.85), bounds);
+            });
+        }
+
         if let Some(title) = &self.title {
             renderer.with_layer(bounds, |r| {
                 let size = self.font_size * 1.4;
-                let y = arc.selected_top() - size * 1.4;
+                let y = arc.selected_top() - size * 1.4 + state.below(0.0) * arc.drop(bounds);
                 let text = text::Text {
                     content: title.clone(),
                     bounds: Size::new(bounds.width * 0.8, size * 2.0),
@@ -656,7 +763,7 @@ impl Builder {
     }
 }
 
-impl<'a, Message: 'a> From<Fan<'a, Message>> for Element<'a, Message> {
+impl<'a, Message: Clone + 'a> From<Fan<'a, Message>> for Element<'a, Message> {
     fn from(fan: Fan<'a, Message>) -> Self {
         Element::new(fan)
     }
@@ -665,6 +772,28 @@ impl<'a, Message: 'a> From<Fan<'a, Message>> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rises_and_sinks() {
+        let mut s = State::new(0, 9);
+        assert_eq!(s.below(0.0), 1.0);
+        s.clock = 0.1;
+        // The middle leads on the way in…
+        assert!(s.below(0.0) < s.below(3.0));
+        s.clock = 1.0;
+        assert_eq!(s.below(4.0), 0.0);
+        assert!(!s.travelling());
+        // …and is last on the way out.
+        (s.leaving, s.clock) = (true, 0.2);
+        assert!(s.below(0.0) < s.below(3.0));
+        s.clock = 1.0;
+        assert_eq!((s.below(0.0), s.below(4.0)), (1.0, 1.0));
+
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(1600.0, 1000.0));
+        let arc = Arc::new(bounds, 30);
+        let middle = arc.place(0.0, 0.0);
+        assert!(middle.center.y - middle.height / 2.0 + arc.drop(bounds) >= bounds.height);
+    }
 
     #[test]
     fn offsets_wrap() {

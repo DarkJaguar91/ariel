@@ -3,7 +3,8 @@
 //! iced loads images in the background and draws nothing for one that
 //! isn't there yet, so swapping pictures directly showed an empty screen
 //! for a moment. This keeps the old picture up until every tile of the new
-//! one is loaded, then fades over.
+//! one is loaded, then fades over. It can also appear and disappear as a
+//! whole, over whatever surfaces are below.
 
 use super::tiles::Prepared;
 use iced::advanced::image::Renderer as _;
@@ -112,6 +113,14 @@ pub struct Fade<Message> {
     picture: Option<Picture>,
     duration: Duration,
     on_shown: Option<Message>,
+    /// Appearing and disappearing as a whole; `None` for at once, always.
+    reveal: Option<Reveal<Message>>,
+}
+
+struct Reveal<Message> {
+    visible: bool,
+    duration: Duration,
+    on_hidden: Message,
 }
 
 impl<Message> Fade<Message> {
@@ -120,7 +129,19 @@ impl<Message> Fade<Message> {
             picture,
             duration,
             on_shown: None,
+            reveal: None,
         }
+    }
+
+    /// Fade in from nothing once the first picture is loaded, and out again
+    /// when `visible` turns false; `on_hidden` is sent when it's gone.
+    pub fn reveal(mut self, visible: bool, duration: Duration, on_hidden: Message) -> Self {
+        self.reveal = Some(Reveal {
+            visible,
+            duration,
+            on_hidden,
+        });
+        self
     }
 
     /// Sent once `picture` is completely shown.
@@ -134,6 +155,11 @@ impl<Message> Fade<Message> {
 struct State {
     shown: Option<Picture>,
     next: Option<Next>,
+    /// How far revealed, 0–1, if the widget does that.
+    presence: f32,
+    last_step: Option<Instant>,
+    /// `on_hidden` went out.
+    hidden: bool,
 }
 
 struct Next {
@@ -169,6 +195,42 @@ impl State {
         });
     }
 
+    /// Move the reveal on; `true` when it's just been hidden completely.
+    fn step_reveal(&mut self, now: Instant, visible: bool, duration: Duration) -> bool {
+        let dt = self
+            .last_step
+            .map_or(1.0 / 60.0, |t| now.saturating_duration_since(t).as_secs_f32())
+            // A late frame shouldn't skip half of it.
+            .min(1.0 / 20.0);
+        let by = dt / duration.as_secs_f32().max(0.001);
+        if visible {
+            self.hidden = false;
+            // Nothing to show yet.
+            if self.shown.is_some() {
+                self.presence = (self.presence + by).min(1.0);
+            }
+        } else {
+            // Leave with one picture: the one mostly up.
+            if let Some(next) = self.next.take()
+                && next.progress > 0.5
+            {
+                self.shown = Some(next.picture);
+            }
+            self.presence = if self.shown.is_some() {
+                (self.presence - by).max(0.0)
+            } else {
+                0.0
+            };
+        }
+        let moving = if visible {
+            self.shown.is_some() && self.presence < 1.0
+        } else {
+            self.presence > 0.0
+        };
+        self.last_step = moving.then_some(now);
+        !visible && self.presence == 0.0 && !std::mem::replace(&mut self.hidden, true)
+    }
+
     /// Move the fade on; `true` when it just finished.
     fn step(&mut self, now: Instant, duration: Duration, loaded: impl Fn(&Picture) -> bool) -> bool {
         let Some(next) = &mut self.next else { return false };
@@ -177,8 +239,7 @@ impl State {
         }
         let Some(since) = next.since else { return false };
         let passed = now.saturating_duration_since(since).as_secs_f32();
-        // Nothing of ours underneath: iced and the compositor blend colours
-        // differently, so fading over see-through flickers brighter and darker.
+        // Appearing from nothing is up to `reveal`.
         next.progress = if duration.is_zero() || self.shown.is_none() {
             1.0
         } else {
@@ -224,11 +285,36 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Fade<Messa
             return;
         };
         let state = tree.state.downcast_mut::<State>();
-        state.target(self.picture.as_ref());
-        if state.step(*now, self.duration, |p| p.loaded(renderer))
+        let mut revealing = false;
+        match &self.reveal {
+            Some(r) => {
+                if r.visible {
+                    state.target(self.picture.as_ref());
+                }
+                if state.step_reveal(*now, r.visible, r.duration) {
+                    shell.publish(r.on_hidden.clone());
+                }
+                revealing = state.last_step.is_some();
+            }
+            None => {
+                state.target(self.picture.as_ref());
+                state.presence = 1.0;
+            }
+        }
+        if revealing {
+            shell.request_redraw();
+            // One fade at a time. Asking keeps the next one loading.
+            if let Some(next) = &state.next {
+                next.picture.loaded(renderer);
+            }
+        } else if state.step(*now, self.duration, |p| p.loaded(renderer))
             && let Some(message) = &self.on_shown
         {
             shell.publish(message.clone());
+        }
+        // The first picture just landed: start revealing it.
+        if self.reveal.as_ref().is_some_and(|r| r.visible) && state.shown.is_some() && state.presence < 1.0 {
+            shell.request_redraw();
         }
         match &state.next {
             Some(Next { since: Some(_), .. }) => shell.request_redraw(),
@@ -252,16 +338,25 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Fade<Messa
     ) {
         let state = tree.state.downcast_ref::<State>();
         let bounds = layout.bounds();
+        if state.presence < 1.0 {
+            if let Some(shown) = &state.shown {
+                shown.draw(renderer, bounds, ease(state.presence));
+            }
+            return;
+        }
         if let Some(shown) = &state.shown {
             shown.draw(renderer, bounds, 1.0);
         }
         if let Some(next) = state.next.as_ref().filter(|n| n.since.is_some()) {
-            // Ease in and out.
-            let p = next.progress;
-            let opacity = p * p * (3.0 - 2.0 * p);
+            let opacity = ease(next.progress);
             renderer.with_layer(bounds, |r| next.picture.draw(r, bounds, opacity));
         }
     }
+}
+
+/// Slow at both ends.
+fn ease(p: f32) -> f32 {
+    p * p * (3.0 - 2.0 * p)
 }
 
 impl<'a, Message: Clone + 'a> From<Fade<Message>> for Element<'a, Message> {
@@ -327,6 +422,30 @@ mod tests {
         s.step(at(180), fade, |_| true);
         s.target(Some(&picture("c")));
         assert_eq!(keys(&s), (Some("b"), Some("c")));
+    }
+
+    #[test]
+    fn reveals_and_hides() {
+        let (mut s, start) = (State::default(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        let d = Duration::from_millis(100);
+        // Waits for a picture.
+        assert!(!s.step_reveal(at(0), true, d));
+        assert_eq!(s.presence, 0.0);
+        s.target(Some(&picture("a")));
+        s.step(at(1), Duration::ZERO, |_| true);
+        for i in 0..10 {
+            assert!(!s.step_reveal(at(10 + i * 16), true, d));
+        }
+        assert_eq!(s.presence, 1.0);
+        assert!(s.last_step.is_none());
+        // Out again, reported once.
+        let gone = (0..20).filter(|i| s.step_reveal(at(500 + i * 16), false, d)).count();
+        assert_eq!((gone, s.presence), (1, 0.0));
+        // Hiding before anything was shown is over at once.
+        let mut s = State::default();
+        assert!(s.step_reveal(at(0), false, d));
+        assert!(!s.step_reveal(at(16), false, d));
     }
 
     #[test]

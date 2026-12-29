@@ -77,21 +77,36 @@ impl Drop for Video {
 
 /// Seconds into the file, if mpv is up and has it loaded.
 pub async fn position(socket: PathBuf) -> Option<f64> {
+    let reply = command(&socket, json!(["get_property", "time-pos"]), Duration::from_millis(200)).await?;
+    reply.get("data")?.as_f64()
+}
+
+/// Stop the video where it is and save the frame it shows to `path`.
+pub async fn freeze(socket: PathBuf, path: PathBuf) -> Option<()> {
+    let quick = Duration::from_millis(600);
+    command(&socket, json!(["set_property", "pause", true]), quick).await?;
+    let shot = json!(["screenshot-to-file", path.to_str()?, "video"]);
+    let reply = command(&socket, shot, quick).await?;
+    (reply.get("error")? == "success").then_some(())
+}
+
+/// Send one command and return the reply to it.
+async fn command(socket: &Path, command: Value, limit: Duration) -> Option<Value> {
     let ask = async {
-        let (r, mut w) = UnixStream::connect(&socket).await.ok()?.into_split();
-        let request = json!({"command": ["get_property", "time-pos"], "request_id": 1});
+        let (r, mut w) = UnixStream::connect(socket).await.ok()?.into_split();
+        let request = json!({"command": command, "request_id": 1});
         w.write_all(format!("{request}\n").as_bytes()).await.ok()?;
         let mut lines = BufReader::new(r).lines();
         // Events come down the same line.
         while let Some(line) = lines.next_line().await.ok()? {
             let reply: Value = serde_json::from_str(&line).ok()?;
             if reply.get("request_id").and_then(Value::as_i64) == Some(1) {
-                return reply.get("data")?.as_f64();
+                return Some(reply);
             }
         }
         None
     };
-    timeout(Duration::from_millis(200), ask).await.ok()?
+    timeout(limit, ask).await.ok()?
 }
 
 /// Wait until the video moves, which means frames are on screen. If it's
