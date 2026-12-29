@@ -2,6 +2,7 @@
 //! Services own no UI; they expose data types, event streams and actions.
 
 pub mod apps;
+pub mod artwork;
 pub mod battery;
 pub mod bluetooth;
 pub mod bluetooth_agent;
@@ -17,6 +18,7 @@ pub mod paste;
 pub mod performance;
 pub mod power_profile;
 pub mod sound;
+pub mod spectrum;
 pub mod thumbnail;
 pub mod umbriel;
 pub mod wifi;

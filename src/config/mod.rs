@@ -24,6 +24,7 @@ pub struct Config {
     pub network: Network,
     pub bluetooth: Bluetooth,
     pub performance: Performance,
+    pub media: Media,
     pub brightness: Brightness,
     pub osd: Osd,
     pub notifications: Notifications,
@@ -58,7 +59,7 @@ impl Default for Bar {
             height: 32,
             padding: 8,
             spacing: 12,
-            left: vec![Kind::Launcher, Kind::Workspaces],
+            left: vec![Kind::Launcher, Kind::Workspaces, Kind::Media],
             center: vec![Kind::Clock],
             right: vec![
                 Kind::Recording,
@@ -240,6 +241,27 @@ impl Default for Performance {
             format: "\u{f0ee0} {cpu}%  \u{f035b} {memory}%  \u{f050f} {temp}°".into(),
             interval: 2,
             sensor: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Media {
+    /// Longest text, in characters.
+    pub max_length: usize,
+    /// Bars behind the text that follow the sound.
+    pub visualizer: bool,
+    /// Keep the widget (without bars) while paused.
+    pub show_paused: bool,
+}
+
+impl Default for Media {
+    fn default() -> Self {
+        Self {
+            max_length: 40,
+            visualizer: true,
+            show_paused: false,
         }
     }
 }

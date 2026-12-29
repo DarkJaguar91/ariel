@@ -12,10 +12,11 @@ spacing = 12            # space between widgets in a section
 # Widgets: "workspaces", "clock", "battery", "sound", "network", "bluetooth",
 # "performance", "control-center" (button that opens the panel), "launcher"
 # (button that opens the app launcher), "notifications" (bell with the unread
-# count), "recording" (shows while recording). Status widgets hide themselves when there's nothing to show
+# count), "media" (what's playing; hidden otherwise),
+# "recording" (shows while recording). Status widgets hide themselves when there's nothing to show
 # (no battery, service not running), and their backends only run while
 # they're in the bar.
-left = ["launcher", "workspaces"]
+left = ["launcher", "workspaces", "media"]
 center = ["clock"]
 right = ["recording", "performance", "network", "bluetooth", "sound", "battery", "notifications", "control-center"]
 
@@ -91,7 +92,13 @@ critical_timeout = 0    # the same for critical ones, which also ignore do not d
 max_visible = 5         # older popups move to the history
 history = 100           # how many the history keeps (until ariel restarts)
 
-[control_center]        # `ariel msg control-center [overview|notifications|wifi|bluetooth|sound|performance|battery]`, the
+[media]                 # The playing track, over a visualizer of the output's sound.
+                        # Click: the control center's Media tab. Middle-click: pause.
+max_length = 40         # characters
+visualizer = true
+show_paused = false     # keep it (without bars) while paused
+
+[control_center]        # `ariel msg control-center [overview|notifications|media|wifi|bluetooth|sound|performance|battery]`, the
                         # bar button, or click the battery/performance widgets.
                         # Closes on Esc, on clicking a window, or on toggling again.
 position = "right"      # "left", "center" or "right"; opens on the bar's edge

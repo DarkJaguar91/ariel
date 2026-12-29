@@ -113,7 +113,7 @@ pub fn client(args: &[String]) -> ExitCode {
         for (name, _) in COMMANDS {
             eprintln!("  {name}");
         }
-        eprintln!("  control-center <overview|notifications|wifi|bluetooth|sound|performance|battery>");
+        eprintln!("  control-center <overview|notifications|media|wifi|bluetooth|sound|performance|battery>");
         eprintln!("  screenshot <window|region|screen>");
         eprintln!("  record [window|region|screen]   (again to stop)");
         return ExitCode::FAILURE;

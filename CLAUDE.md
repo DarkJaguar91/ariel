@@ -29,6 +29,7 @@ src/
 │       ├── clock.rs, workspaces.rs, launcher_button.rs
 │       ├── battery.rs, sound.rs, network.rs, bluetooth.rs, performance.rs
 │       ├── notifications.rs bell + unread count; click opens the tab, middle-click toggles do not disturb
+│       ├── media/         current player's title over a visualizer (visualizer.rs, own widget: redraws only the bar); hidden unless playing. Holds all players; the control center and media keys read them from here
 │       ├── recording.rs   red dot + timer while recording (hidden otherwise), click stops
 │       └── control_center.rs  bar button; the panel is in src/control_center/
 ├── config/
@@ -51,6 +52,7 @@ src/
 │   ├── connections/   one tab, two pages (`Tab::Connections(Page)`), switch at the top
 │   │   ├── wifi.rs    on/off, network list, connect (password prompt), disconnect, forget
 │   │   └── bluetooth.rs power, scan (auto-stops after 30 s or on leaving), connect/pair, disconnect, forget, battery
+│   ├── media.rs       every player: cover, progress/seek, controls. Covers load and positions are polled only while open
 │   ├── notifications.rs history list, do not disturb, clear all (state lives in src/notifications/)
 │   ├── sound_tab.rs   output/input pickers + volumes, per-app volume (`sound` clashes with the service)
 │   ├── performance.rs CPU history + per core, memory/swap, temps, load (1s ticks while visible)
@@ -68,7 +70,9 @@ src/
 │   ├── idle.rs        ext-idle-notify-v1 on its own wayland connection (thread)
 │   ├── logind.rs      PrepareForSleep + delay inhibitor, session Lock signal, Suspend
 │   ├── battery.rs     UPower DisplayDevice; battery Details; charge limit via asusd/UPower
-│   ├── mpris.rs       media players (session bus), follows the playing one
+│   ├── mpris.rs       media players (session bus), playing ones first; the first is "current"
+│   ├── artwork.rs     covers from file:// or http(s) (curl child), scaled down
+│   ├── spectrum.rs    visualizer levels: records the default output's monitor (own thread), FFT into 32 bands, shared through `levels()`
 │   ├── power_profile.rs power-profiles-daemon
 │   ├── network.rs     NetworkManager primary connection (+ wifi AP)
 │   ├── bluetooth.rs   BlueZ: adapter, paired + nearby devices, scan/pair/connect/forget on one shared connection
@@ -119,7 +123,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - `clipboard` (toggle the picker), `clipboard-clear`.
 - `dnd-toggle`, `notifications-hide` (popups → history), `notifications-clear`, and `control-center notifications`.
 - Also `launcher`, `lock`, `wallpaper-next`, `wallpaper-selector`, `screenshot window|region|screen`, `record [window|region|screen]` (again, with or without a mode, stops). Internal: `screenshot-ready <dir>` (sent by the `__screenshot` child). `ariel lock` (no `msg`) runs the locker directly.
-- `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `control-center [overview|notifications|wifi|bluetooth|sound|performance|battery]`, `media-toggle`, `media-next`, `media-previous`. The volume/brightness names match `noctalia msg …`; Noctalia's media ones are `media toggle` etc. (with a space). Swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
+- `volume-up`, `volume-down`, `volume-mute`, `brightness-up`, `brightness-down`, `control-center [overview|notifications|media|wifi|bluetooth|sound|performance|battery]`, `media-toggle`, `media-next`, `media-previous`. The volume/brightness names match `noctalia msg …`; Noctalia's media ones are `media toggle` etc. (with a space). Swapping umbriel keybinds (`~/.config/umbriel/keybinds.toml`) only means changing the program name.
 - Any sink volume/mute change shows the OSD (unless the control center is open), from keys, the bar or another app. Brightness only shows when changed through ariel, because sysfs brightness writes don't notify.
 - The sound service always runs now (not only with the sound widget), since keys and the OSD need it.
 - Add a command: a variant + name in `ipc::COMMANDS`, then a match arm in `App::command`.
@@ -141,6 +145,12 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 - One type is kept per copy: files, else text, else an image. Rich text (HTML) comes back as plain text.
 - Choosing an entry pastes it: `focused-window` (asked when the picker opens) still names the window that had the keyboard; after closing, `paste::into` waits until that window reports `focused`, asking umbriel to focus it if another got it, and presses nothing if that fails. Terminals (by app id or process name) get Ctrl+Shift+V, except for images.
 - Limits: text 1 MiB, images 16 MiB each, 48 MiB in total.
+
+## Media
+- The visualizer only records while the widget is in the bar and a player is playing, and only the *monitor* of the default output, never a microphone. Its subscription is keyed by output name, so a device change restarts it. Levels go through a static, not messages: a message per frame would rebuild every surface. About 2% of a core while playing.
+- Levels are relative to the loudest recent band, so quiet music moves as much as loud.
+- MPRIS never announces the position as it moves; the tab polls it once a second.
+- Testing without touching the owner's audio or players: a private `pulseaudio -n` with `module-null-sink` and a unix socket in the nested session's `XDG_RUNTIME_DIR` (`PULSE_SERVER`), plus `mpv --script=<mpvScripts.mpris>` on the private D-Bus.
 
 ## Gotchas
 - iced's image atlas (2048 px layers) silently draws nothing for some larger images. Wallpapers are pre-scaled to the output's exact pixel size and cut into ≤2048 px PNG tiles in `~/.cache/ariel/wallpaper/`, drawn by path so iced drops the CPU copy after upload. Scaling is serialized and followed by `malloc_trim`, otherwise RSS stays ~500 MB after decoding a 4K image.
@@ -190,7 +200,7 @@ Done:
 5b. ✅ Wi-Fi tab: on/off, scan, list, connect to saved/open/new (password) networks, disconnect, forget
 5b2. ✅ Bluetooth page in a combined Connections tab (Wi-Fi | Bluetooth); bar bluetooth icon opens it
 5c. ✅ Sound tab: output + input pickers with volume/mute, per-app volume/mute. Click the bar's sound widget to open it (middle-click mutes)
-5d. Media tab (all players, progress, artwork)
+5d. ✅ Media tab (all players, progress, artwork) + bar widget with visualizer
 
 6. ✅ Launcher, wallpapers (still + video), lock screen + idle (dim, lock, screen off, suspend, lock before sleep)
 6a. ✅ Wallpaper selector (`ariel msg wallpaper-selector`): fanned cards from `wallpaper.images` / `wallpaper.videos`, preview behind, arrows/scroll/click, Enter or click the middle card applies
@@ -208,6 +218,7 @@ Ideas: follow umbriel's `theme` event for colours. Popups via iced_layershell `N
 - Hotplug: the bar for a newly connected output can open on another output (seen with virtual outputs, 2026-12-28). `sync_bars` runs on umbriel's `outputs` event, sometimes before layershellev has the new `wl_output`'s name in `xdg_info_cache`; `OutputOption::OutputName` then resolves to `None` and the compositor picks.
 
 ## Unverified so far
+- Media: checked in a nested session with mpv on a private PulseAudio: widget, tab, controls, seeking, two players, output switch. Web covers checked against a local server. On the real machine only reading PipeWire's monitor was checked (with parec). Not recorded as tried: Firefox, Spotify.
 - Clipboard: picker tried by the owner on the real screen ("looks good"). Auto-paste confirmed by the owner, and checked in a nested umbriel with kitty and a GTK entry (Enter, click, pointer over another window, target closed); which apps the owner tried isn't recorded, so browsers, Electron and X11 apps may be untested. Also checked in a nested umbriel with wl-copy/wl-paste and `wtype` keys: text, images, files, secrets skipped, search, Enter/arrows/Esc/Shift+Delete, clicks, limits. Not checked: real apps (browser images, file managers, KeePassXC/Bitwarden), X11 apps.
 - Notifications: checked in a nested umbriel with virtual clicks: timeouts, hover, replace, dismiss, default/button actions, tokens sent, do not disturb, history tab, name hand-over, output removal, positions. Not checked: real apps (browser, chat, Electron), whether a token really focuses the app's window, middle-click on the bell, clicks inside the history tab, the real screen's scale.
 - Lock screen: confirmed by the owner (look, video-still background appearing with the widgets, unlocking). Idle timeouts set but not yet observed end to end; suspend and lock-before-sleep haven't run for real (the inhibitor is taken).

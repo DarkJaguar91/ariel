@@ -26,13 +26,15 @@
 
       # Run as child processes: video wallpapers and their still frames
       # (lock screen, wallpaper selector); recording (wf-recorder, slurp
-      # to pick an area); copying screenshots (wl-copy).
+      # to pick an area); copying screenshots (wl-copy);
+      # album covers from the web (curl).
       runtimePrograms = pkgs: [
         pkgs.mpvpaper
         pkgs.mpv
         pkgs.wf-recorder
         pkgs.slurp
         pkgs.wl-clipboard
+        pkgs.curl
       ];
     in
     {

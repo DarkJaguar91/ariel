@@ -2,7 +2,7 @@
 
 use crate::bar;
 use crate::bar::widgets::{
-    Kind, battery, bluetooth, clock, control_center as cc_button, launcher_button, network,
+    Kind, battery, bluetooth, clock, control_center as cc_button, launcher_button, media, network,
     notifications as notifications_widget, performance, recording as recording_widget, sound, workspaces,
 };
 use crate::capture::{
@@ -42,6 +42,7 @@ pub struct App {
     pub network: network::NetworkWidget,
     pub bluetooth: bluetooth::BluetoothWidget,
     pub performance: performance::Performance,
+    pub media: media::MediaWidget,
     osd: Osd,
     pub control_center_button: cc_button::ControlCenterButton,
     control_center: ControlCenter,
@@ -71,6 +72,7 @@ pub enum Message {
     Network(network::Message),
     Bluetooth(bluetooth::Message),
     Performance(performance::Message),
+    Media(media::Message),
     Command(Command),
     BrightnessChanged(Result<u8, String>),
     Osd(osd::Message),
@@ -104,6 +106,7 @@ impl App {
             network: network::NetworkWidget::new(),
             bluetooth: bluetooth::BluetoothWidget::new(),
             performance: performance::Performance::new(),
+            media: media::MediaWidget::default(),
             osd: Osd::default(),
             control_center_button: cc_button::ControlCenterButton,
             control_center: ControlCenter::default(),
@@ -134,7 +137,15 @@ impl App {
             Subscription::run(ipc::server::events).map(Message::Command),
             // Always on: volume keys and the OSD need it even without the widget.
             self.sound.subscription().map(Message::Sound),
-            // Media players and power profiles: the panel and media keys.
+            // Always on too: the media keys.
+            self.media
+                .subscription(
+                    &self.config,
+                    self.sound.output().map(|o| o.name.as_str()),
+                    self.config.bar.uses(Kind::Media),
+                )
+                .map(Message::Media),
+            // Power profiles, for the panel.
             self.control_center.subscription().map(Message::ControlCenter),
             self.launcher.subscription().map(Message::Launcher),
             self.clipboard.subscription(&self.config).map(Message::Clipboard),
@@ -246,6 +257,15 @@ impl App {
                 self.performance.update(msg, &self.config);
                 Task::none()
             }
+            Message::Media(media::Message::Clicked) => self.open_tab(control_center::Tab::Media),
+            Message::Media(msg) => {
+                let changed = matches!(msg, media::Message::Updated(_));
+                let task = self.media.update(msg).map(Message::Media);
+                if !changed {
+                    return task;
+                }
+                Task::batch([task, self.control_center.players_changed(self.media.players())])
+            }
             Message::Command(cmd) => self.command(cmd),
             Message::BrightnessChanged(Ok(percent)) => {
                 self.control_center.brightness_changed(percent);
@@ -304,7 +324,9 @@ impl App {
             }
             Message::ControlCenter(msg) => {
                 let output = self.workspaces.focused_output();
-                let task = self.control_center.update(msg, &self.config, output);
+                let task = self
+                    .control_center
+                    .update(msg, &self.config, output, self.media.players());
                 if !self.control_center.shows(control_center::Tab::Notifications) {
                     return task;
                 }
@@ -405,7 +427,7 @@ impl App {
     }
 
     fn media(&self, action: mpris::Action) -> Task<Message> {
-        self.control_center.media(action).map(Message::ControlCenter)
+        self.media.act(action).map(Message::Media)
     }
 
     fn show_volume(&mut self) -> Task<Message> {
@@ -534,6 +556,7 @@ impl App {
                     net: self.network.status(),
                     bt: self.bluetooth.state(),
                     notifications: &self.notifications,
+                    players: self.media.players(),
                 })
                 .map(Message::ControlCenter);
         }

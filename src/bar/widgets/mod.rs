@@ -9,6 +9,7 @@ pub mod bluetooth;
 pub mod clock;
 pub mod control_center;
 pub mod launcher_button;
+pub mod media;
 pub mod network;
 pub mod notifications;
 pub mod performance;
@@ -33,6 +34,8 @@ pub enum Kind {
     ControlCenter,
     Launcher,
     Notifications,
+    /// Only shows while something plays.
+    Media,
     /// Only shows while recording.
     Recording,
 }

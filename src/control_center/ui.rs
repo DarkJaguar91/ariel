@@ -73,7 +73,7 @@ pub fn stat<'a>(cfg: &Config, name: &'a str, value: String) -> Element<'a, Messa
 }
 
 /// Thin horizontal meter, 0–100.
-pub fn meter<'a>(cfg: &Config, percent: f32, urgent: bool) -> Element<'a, Message> {
+pub fn meter<'a, M: 'a>(cfg: &Config, percent: f32, urgent: bool) -> Element<'a, M> {
     let c = cfg.colors.clone();
     let fill = if urgent { c.urgent } else { c.accent };
     progress_bar(0.0..=100.0, percent.clamp(0.0, 100.0))

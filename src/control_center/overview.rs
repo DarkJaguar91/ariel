@@ -1,7 +1,7 @@
 //! Overview tab: quick toggles, volume and brightness, and the current player.
 
 use super::ui::{self, icon, tile};
-use super::{Context, ControlCenter, Message};
+use super::{Context, ControlCenter, Message, media};
 use crate::services::mpris::Action;
 use crate::services::network::Network;
 use crate::theme;
@@ -15,11 +15,11 @@ const BT_OFF: &str = "\u{f00b2}";
 pub const VOLUME: &str = "\u{f057e}";
 pub const MUTED: &str = "\u{f0581}";
 const BRIGHTNESS: &str = "\u{f00e0}";
-const PREVIOUS: &str = "\u{f04ae}";
-const PLAY: &str = "\u{f040a}";
-const PAUSE: &str = "\u{f03e4}";
-const NEXT: &str = "\u{f04ad}";
-const MUSIC: &str = "\u{f075a}";
+pub const PREVIOUS: &str = "\u{f04ae}";
+pub const PLAY: &str = "\u{f040a}";
+pub const PAUSE: &str = "\u{f03e4}";
+pub const NEXT: &str = "\u{f04ad}";
+pub const MUSIC: &str = "\u{f075a}";
 
 pub fn view<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Element<'a, Message> {
     let cfg = ctx.cfg;
@@ -46,7 +46,7 @@ pub fn view<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Element<'a, Message
         sliders = sliders.push(ui::slider_row(cfg, BRIGHTNESS, s, value));
     }
 
-    column![tile_rows, sliders, media_card(cc, ctx)]
+    column![tile_rows, sliders, media_card(ctx)]
         .spacing(20)
         .width(Length::Fill)
         .into()
@@ -113,9 +113,9 @@ fn tiles<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Vec<Element<'a, Messag
     tiles
 }
 
-fn media_card<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Element<'a, Message> {
+fn media_card<'a>(ctx: &Context<'a>) -> Element<'a, Message> {
     let cfg = ctx.cfg;
-    let Some(p) = &cc.player else {
+    let Some(p) = ctx.players.first() else {
         return row![
             icon(cfg, MUSIC).color(cfg.colors.muted),
             theme::label("Nothing playing", cfg).color(cfg.colors.muted)
@@ -128,7 +128,7 @@ fn media_card<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Element<'a, Messa
         button(icon(cfg, glyph))
             .padding([4, 8])
             .style(theme::icon_button(cfg))
-            .on_press_maybe(enabled.then_some(Message::Media(action)))
+            .on_press_maybe(enabled.then(|| Message::Media(media::Message::Act(p.bus.clone(), action))))
     };
     let title = if p.title.is_empty() {
         "Unknown title"
@@ -140,7 +140,7 @@ fn media_card<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Element<'a, Messa
         theme::label(ui::truncate(&p.artist, 44), cfg).color(cfg.colors.muted),
         row![
             control(PREVIOUS, Action::Previous, p.can_previous),
-            control(if p.playing { PAUSE } else { PLAY }, Action::PlayPause, true),
+            control(if p.playing() { PAUSE } else { PLAY }, Action::PlayPause, true),
             control(NEXT, Action::Next, p.can_next),
         ]
         .spacing(8),

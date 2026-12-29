@@ -97,6 +97,7 @@ fn widget<'a>(app: &'a App, kind: Kind, output: &str) -> Option<Element<'a, Mess
             .notifications_widget
             .view(&app.notifications, cfg)
             .map(|e| e.map(Message::NotificationsWidget)),
+        Kind::Media => app.media.view(cfg).map(|e| e.map(Message::Media)),
         Kind::Recording => app
             .recording
             .view(app.recorder.since(), cfg)
