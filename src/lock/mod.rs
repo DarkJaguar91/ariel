@@ -148,7 +148,8 @@ impl Lock {
             .padding([10, 16])
             .width(320)
             .font(cfg.font())
-            .size(cfg.font.size * 1.2);
+            .size(cfg.font.size * 1.2)
+            .style(theme::field(cfg));
 
         let fg = cfg.colors.foreground;
         let content = column![

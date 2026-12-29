@@ -92,7 +92,7 @@ fn tiles<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Vec<Element<'a, Messag
         let detail = if sink.muted {
             "Muted".to_owned()
         } else {
-            sink.description.clone()
+            ctx.audio.map_or_else(String::new, |a| a.short_name(sink).to_owned())
         };
         tiles.push(tile(cfg, glyph, "Sound", detail, !sink.muted, Message::ToggleMute));
     }
@@ -106,7 +106,8 @@ fn tiles<'a>(cc: &'a ControlCenter, ctx: &Context<'a>) -> Vec<Element<'a, Messag
             glyph,
             "Power",
             name.to_owned(),
-            p.active != "balanced",
+            // A choice between modes, none of which is "off".
+            false,
             press,
         ));
     }

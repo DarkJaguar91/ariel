@@ -80,7 +80,7 @@ impl Connections {
             )
             .padding([6, 10])
             .width(Length::Fill)
-            .style(theme::tile(cfg, p == page))
+            .style(theme::choice(cfg, p == page))
             .on_press(super::Message::Select(super::Tab::Connections(p)))
         };
         let body = match page {

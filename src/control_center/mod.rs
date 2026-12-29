@@ -8,7 +8,7 @@
 //! shrinks back into it on close (`crate::grow`). While shrinking it counts as
 //! closed; only its surface is still there.
 //!
-//! The surface exists only while open, and resizes to each tab's height.
+//! The surface exists only while open, and is as tall as the tab (`crate::fit`).
 //! Any click outside it closes it. Two things make that work:
 //! - A transparent, full-screen *backdrop* surface sits just under the
 //!   panel (both on the overlay layer, so they cover the bar and fullscreen
@@ -22,6 +22,7 @@
 mod battery;
 mod calendar;
 mod connections;
+mod graph;
 mod media;
 mod notifications;
 mod overview;
@@ -34,6 +35,7 @@ pub use connections::Page;
 use crate::app;
 use crate::bar::spot::Spot;
 use crate::config::{Config, PanelPosition, Position};
+use crate::fit::Fit;
 use crate::grow::{Grow, Origin, Span};
 use crate::notifications::{Message as Notify, Notifications};
 use crate::panel::Panel;
@@ -55,6 +57,9 @@ pub const NAMESPACE: &str = "ariel-control-center";
 pub const BACKDROP_NAMESPACE: &str = "ariel-control-center-backdrop";
 
 const GAP: i32 = 8;
+const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
+/// Taller content scrolls.
+const MAX_HEIGHT: f32 = 640.0;
 /// Width of the tab rail on the left, added to `control_center.width`.
 const RAIL: u32 = 60;
 
@@ -151,15 +156,15 @@ impl Tab {
         }
     }
 
-    /// Panel height for this tab. Layer surfaces need a size up front.
+    /// A guess at the panel's height for this tab, for the first time it's
+    /// shown: layer surfaces need a size up front. `Fit` then finds the
+    /// real one.
     fn height(self, cfg: &Config) -> u32 {
         match self {
-            // At least as tall as the rail.
-            Tab::Overview => 364,
+            Tab::Overview => 370,
             Tab::Calendar if cfg.weather.enabled => calendar::HEIGHT,
             Tab::Calendar => calendar::HEIGHT_CALENDAR,
-            Tab::Notifications => 560,
-            Tab::Media => 500,
+            Tab::Notifications | Tab::Media => 370,
             Tab::Connections(_) => 560,
             Tab::Sound => 560,
             Tab::Performance => 450,
@@ -174,6 +179,10 @@ pub struct ControlCenter {
     /// The bar widget it grows from, if one opened it.
     from: Option<Span>,
     tab: Tab,
+    /// Height the surface was last given.
+    height: u32,
+    /// How tall each tab was when last shown.
+    heights: Vec<(Tab, u32)>,
     /// Last Connections page shown, for the rail button.
     last_page: Page,
     /// Whether this machine has a battery; checked on open.
@@ -215,6 +224,8 @@ pub enum Message {
     Dismiss,
     /// The panel has shrunk away; its surface can go.
     Gone(Id),
+    /// The tab's content turned out this tall.
+    Height(u32),
     Profiles(Option<Profiles>),
     Volume(f32),
     VolumeReleased,
@@ -255,6 +266,14 @@ impl ControlCenter {
 
     pub fn backdrop(&self) -> Option<Id> {
         self.panel.backdrop()
+    }
+
+    /// The bar measured the CPU's use over the last `seconds`. The
+    /// Performance tab does its own while it's showing.
+    pub fn cpu_sampled(&mut self, percent: f64, seconds: usize) {
+        if !self.shows(Tab::Performance) {
+            self.performance.sample(percent, seconds);
+        }
     }
 
     /// Keep the slider in step when brightness changes through `ariel msg`.
@@ -326,6 +345,7 @@ impl ControlCenter {
             Message::Dismiss => return self.close(),
             Message::Gone(id) if self.panel.is_closing(id) => return self.finish(),
             Message::Gone(_) => {}
+            Message::Height(height) => return self.resize(height, cfg),
             Message::Profiles(p) => self.profiles = p,
             Message::Volume(v) => {
                 self.volume_drag = Some(v);
@@ -370,7 +390,7 @@ impl ControlCenter {
         players: &[Player],
     ) -> Task<app::Message> {
         let output = spot.as_ref().map(|s| s.output.as_str()).or(output);
-        let left = spot.as_ref().map(|s| left_at(s, size(cfg, tab).0));
+        let left = spot.as_ref().map(|s| left_at(s, width(cfg)));
         self.from = spot.as_ref().zip(left).map(|(s, left)| Span {
             x: s.x - left as f32,
             width: s.width,
@@ -381,9 +401,10 @@ impl ControlCenter {
         self.brightness = brightness::get(cfg.brightness.device.as_deref()).ok();
         let tab = self.available(tab);
         self.tab = tab;
+        self.height = self.expected_height(tab, cfg);
         let surfaces = self.panel.open(
             crate::backdrop::surface(output, BACKDROP_NAMESPACE),
-            surface(output, cfg, tab, left),
+            surface(output, cfg, self.height, left),
         );
         Task::batch([finish, surfaces, self.enter(tab, cfg, players)])
     }
@@ -412,14 +433,35 @@ impl ControlCenter {
         }
         let leave = self.leave(self.tab);
         self.tab = tab;
+        self.height = self.expected_height(tab, cfg);
         Task::batch([
             leave,
             Task::done(app::Message::SizeChange {
                 id,
-                size: size(cfg, tab),
+                size: (width(cfg), self.height),
             }),
             self.enter(tab, cfg, players),
         ])
+    }
+
+    /// As tall as last time, or a guess.
+    fn expected_height(&self, tab: Tab, cfg: &Config) -> u32 {
+        let known = self.heights.iter().find(|(t, _)| *t == tab);
+        known.map_or_else(|| tab.height(cfg), |(_, h)| *h)
+    }
+
+    /// Fit the surface to what the tab shows now.
+    fn resize(&mut self, height: u32, cfg: &Config) -> Task<app::Message> {
+        let Some(id) = self.panel.window() else {
+            return Task::none();
+        };
+        self.height = height;
+        self.heights.retain(|(t, _)| *t != self.tab);
+        self.heights.push((self.tab, height));
+        Task::done(app::Message::SizeChange {
+            id,
+            size: (width(cfg), height),
+        })
     }
 
     /// Stop whatever a tab started when it stops being visible.
@@ -486,16 +528,28 @@ impl ControlCenter {
         let cfg = ctx.cfg;
         let tabs = Tab::ALL.into_iter().filter(|t| *t != Tab::Battery || self.has_battery);
         let rail = Column::with_children(tabs.map(|tab| {
-            let kind = if tab.same(self.tab) { Pill::Focused } else { Pill::Empty };
+            let here = tab.same(self.tab);
+            let kind = if here { Pill::Here } else { Pill::Empty };
             // The Connections button goes back to the page last shown.
             let tab = match tab {
                 Tab::Connections(_) => Tab::Connections(self.last_page),
                 t => t,
             };
-            let b = button(ui::icon(cfg, tab.icon()).size(cfg.font.size * 1.4))
-                .padding([6, 10])
-                .style(theme::pill(cfg, kind))
-                .on_press(Message::Select(tab));
+            // The glyphs differ in width; the highlights shouldn't.
+            let b = button(
+                ui::icon(cfg, tab.icon())
+                    .size(cfg.font.size * 1.4)
+                    .center()
+                    .width(Length::Fill),
+            )
+            .width(38)
+            .padding([6, 0])
+            .style(theme::pill(cfg, kind))
+            .on_press(Message::Select(tab));
+            if here {
+                return b.into();
+            }
+            // They cover the page, so not while just passing by.
             tooltip(
                 b,
                 container(theme::label(tab.title(), cfg))
@@ -503,6 +557,7 @@ impl ControlCenter {
                     .style(theme::panel(cfg)),
                 tooltip::Position::Right,
             )
+            .delay(TOOLTIP_DELAY)
             .into()
         }))
         .spacing(6);
@@ -530,11 +585,12 @@ impl ControlCenter {
             .spacing(14),
         )
         .padding(14)
-        .width(Length::Fill)
-        .height(Length::Fill);
+        .width(Length::Fill);
         let style = theme::panel(cfg)(&theme::iced_theme(cfg));
-        Grow::new(content, Origin::Edge(cfg.bar.position, self.from), style)
-            .closing(self.panel.is_closing(id).then_some(Message::Gone(id)))
+        let panel = Grow::new(content, Origin::Edge(cfg.bar.position, self.from), style)
+            .closing(self.panel.is_closing(id).then_some(Message::Gone(id)));
+        Fit::new(panel, cfg.bar.position, MAX_HEIGHT)
+            .on_change(self.height, Message::Height)
             .into()
     }
 }
@@ -544,8 +600,8 @@ pub fn backdrop_view<'a>() -> Element<'a, Message> {
     crate::backdrop::view(Message::Dismiss)
 }
 
-fn size(cfg: &Config, tab: Tab) -> (u32, u32) {
-    (cfg.control_center.width + RAIL, tab.height(cfg))
+fn width(cfg: &Config) -> u32 {
+    cfg.control_center.width + RAIL
 }
 
 /// Left margin that centres a panel this wide on `spot`, kept on screen.
@@ -556,7 +612,7 @@ fn left_at(spot: &Spot, width: u32) -> i32 {
 }
 
 /// `left`: distance from the left edge, instead of the configured position.
-fn surface(output: Option<&str>, cfg: &Config, tab: Tab, left: Option<i32>) -> NewLayerShellSettings {
+fn surface(output: Option<&str>, cfg: &Config, height: u32, left: Option<i32>) -> NewLayerShellSettings {
     let vertical = match cfg.bar.position {
         Position::Top => Anchor::Top,
         Position::Bottom => Anchor::Bottom,
@@ -567,7 +623,7 @@ fn surface(output: Option<&str>, cfg: &Config, tab: Tab, left: Option<i32>) -> N
         (None, PanelPosition::Center) => Anchor::empty(),
     };
     NewLayerShellSettings {
-        size: Some(size(cfg, tab)),
+        size: Some((width(cfg), height)),
         layer: Layer::Overlay,
         anchor: vertical | horizontal,
         // Top, right, bottom, left.

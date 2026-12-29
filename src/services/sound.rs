@@ -67,6 +67,28 @@ impl Audio {
         let name = self.default_input.as_deref()?;
         self.inputs.iter().find(|d| d.name == name)
     }
+
+    /// The part of an output's description that tells it from the others:
+    /// "Speaker" when they're "Audio Coprocessor Speaker" and "Audio
+    /// Coprocessor Headphones".
+    pub fn short_name<'a>(&self, device: &'a Device) -> &'a str {
+        let full = device.description.as_str();
+        let others = self.outputs.iter().filter(|d| d.name != device.name);
+        let shared = others.map(|d| shared_words(full, &d.description)).max().unwrap_or(0);
+        &full[shared..]
+    }
+}
+
+/// Bytes of `a` taken by the words both start with, always leaving one.
+fn shared_words(a: &str, b: &str) -> usize {
+    let mut end = 0;
+    for (x, y) in a.split_inclusive(' ').zip(b.split_inclusive(' ')) {
+        if x != y || end + x.len() >= a.len() {
+            break;
+        }
+        end += x.len();
+    }
+    end
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -515,6 +537,35 @@ mod tests {
         assert_eq!(stepped(150, 5, 100), 150);
         assert_eq!(stepped(150, -5, 100), 145);
         assert_eq!(stepped(3, -5, 100), 0);
+    }
+
+    #[test]
+    fn short_names_drop_what_outputs_share() {
+        let device = |d: &str| Device {
+            name: d.to_lowercase(),
+            description: d.to_owned(),
+            volume: 50,
+            muted: false,
+        };
+        let audio = Audio {
+            outputs: [
+                "Easy Effects Sink",
+                "Audio Coprocessor Speaker",
+                "Audio Coprocessor Headphones",
+            ]
+            .map(device)
+            .to_vec(),
+            inputs: Vec::new(),
+            default_output: None,
+            default_input: None,
+            apps: Vec::new(),
+        };
+        let names: Vec<_> = audio.outputs.iter().map(|d| audio.short_name(d)).collect();
+        assert_eq!(names, ["Easy Effects Sink", "Speaker", "Headphones"]);
+        // One's whole name starts the other's, and two alike.
+        assert_eq!(shared_words("USB Audio", "USB Audio Pro"), 4);
+        assert_eq!(shared_words("USB Audio", "USB Audio"), 4);
+        assert_eq!(shared_words("", "USB"), 0);
     }
 
     #[test]

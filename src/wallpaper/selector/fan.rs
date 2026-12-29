@@ -619,8 +619,10 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Me
         if let Some(hint) = &self.hint {
             renderer.with_layer(bounds, |r| {
                 let size = self.font_size;
-                // Comes down from the top while the cards rise.
-                let y = bounds.y + 24.0 + size * 0.65 - state.below(0.0) * (24.0 + size * 2.0);
+                // Only once the hand is nearly up: until then the bar is
+                // still fading out behind it, and so is its clock.
+                let shown = (1.0 - state.below(0.0) / 0.2).clamp(0.0, 1.0);
+                let y = bounds.y + 24.0 + size * 0.65;
                 let text = text::Text {
                     content: hint.clone(),
                     bounds: Size::new(bounds.width * 0.9, size * 2.0),
@@ -633,9 +635,9 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Fan<'_, Me
                     wrapping: text::Wrapping::None,
                 };
                 let at = Point::new(bounds.center_x(), y);
-                let shadow = Color::from_rgba(0.0, 0.0, 0.0, 0.7);
+                let shadow = Color::from_rgba(0.0, 0.0, 0.0, 0.7 * shown);
                 r.fill_text(text.clone(), at + Vector::new(1.0, 1.0), shadow, bounds);
-                r.fill_text(text, at, Color::from_rgba(1.0, 1.0, 1.0, 0.85), bounds);
+                r.fill_text(text, at, Color::from_rgba(1.0, 1.0, 1.0, 0.85 * shown), bounds);
             });
         }
 

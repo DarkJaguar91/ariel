@@ -7,13 +7,14 @@ use crate::control_center::ui::{self, card, heading};
 use crate::services::bluetooth::{self, Bluetooth, Device, Kind};
 use crate::services::bluetooth_agent::{self as agent, Answer, Prompt};
 use crate::theme;
-use iced::widget::{Column, button, column, row, scrollable, text_input};
+use iced::widget::{Column, button, column, row, text_input};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use std::collections::HashMap;
 use std::time::Duration;
 
 const BT_ON: &str = "\u{f00af}";
 const BT_OFF: &str = "\u{f00b2}";
+const STOP: &str = "\u{f04db}";
 const SEARCH: &str = "\u{f0349}";
 const BATTERY: &str = "\u{f0079}";
 
@@ -30,6 +31,8 @@ pub struct BluetoothPage {
     /// Device path → what's happening to it ("Connecting…").
     busy: HashMap<String, &'static str>,
     error: Option<String>,
+    /// Device whose "Forget" was pressed, until that's confirmed.
+    forgetting: Option<String>,
     /// Question from the pairing agent, and what's typed for it.
     prompt: Option<Prompt>,
     prompt_input: String,
@@ -50,6 +53,8 @@ pub enum Message {
         paired: bool,
     },
     Disconnect(String),
+    /// Ask before forgetting this device; `None` to keep it after all.
+    AskForget(Option<String>),
     Forget {
         adapter: String,
         device: String,
@@ -76,6 +81,7 @@ impl BluetoothPage {
 
     /// Stop our scan, if any (page hidden or panel closed).
     pub(super) fn stop(&mut self) -> Task<Message> {
+        self.forgetting = None;
         match self.scanning.take() {
             Some(adapter) => Task::perform(bluetooth::stop_scan(adapter), |r| Message::Done(None, r)),
             None => Task::none(),
@@ -128,7 +134,9 @@ impl BluetoothPage {
                     Message::Done(Some(path.clone()), r)
                 });
             }
+            Message::AskForget(device) => self.forgetting = device,
             Message::Forget { adapter, device } => {
+                self.forgetting = None;
                 self.busy.insert(device.clone(), "Removing…");
                 let path = device.clone();
                 return Task::perform(bluetooth::forget(adapter, device), move |r| {
@@ -195,14 +203,15 @@ impl BluetoothPage {
         };
         let scan = button(
             row![
-                ui::icon(cfg, SEARCH),
+                ui::icon(cfg, if ours { STOP } else { SEARCH }),
                 theme::label(if ours { "Stop" } else { "Scan" }, cfg)
             ]
             .spacing(6)
             .align_y(Alignment::Center),
         )
         .padding([8, 12])
-        .style(theme::tile(cfg, ours))
+        // Not solid like the switch beside it, though it's going on.
+        .style(theme::choice(cfg, ours))
         .on_press_maybe(bt.powered.then(|| wrap(scan_press)));
 
         let mut content = column![row![power, scan].spacing(8)].spacing(10);
@@ -231,11 +240,13 @@ impl BluetoothPage {
         let paired: Vec<&Device> = bt.devices.iter().filter(|d| d.paired && !d.connected).collect();
         let nearby: Vec<&Device> = bt.devices.iter().filter(|d| !d.paired && !d.connected).collect();
 
-        let mut lists = column![
-            section("Connected", connected, "Nothing connected"),
-            section("My devices", paired, "No paired devices"),
-        ]
-        .spacing(10);
+        let mut lists = Column::new().spacing(10);
+        if !connected.is_empty() {
+            lists = lists.push(section("Connected", connected, ""));
+        }
+        if !paired.is_empty() || bt.devices.iter().all(|d| !d.connected) {
+            lists = lists.push(section("My devices", paired, "No paired devices"));
+        }
         if bt.discovering || !nearby.is_empty() {
             let title = if bt.discovering {
                 "Nearby · scanning…"
@@ -244,9 +255,7 @@ impl BluetoothPage {
             };
             lists = lists.push(section(title, nearby, "Looking for devices…"));
         }
-        content
-            .push(scrollable(lists.padding(iced::Padding::ZERO.right(10))).height(Length::Fill))
-            .into()
+        content.push(theme::scroll(cfg, lists)).into()
     }
 
     /// The pairing agent's question, with its answer buttons.
@@ -283,7 +292,8 @@ impl BluetoothPage {
                             .on_submit(wrap(Message::Answer(true)))
                             .padding([6, 10])
                             .font(cfg.font())
-                            .size(cfg.font.size),
+                            .size(cfg.font.size)
+                            .style(theme::field(cfg)),
                         small_button(cfg, "Pair", Some(wrap(Message::Answer(true)))),
                         small_button(cfg, "Cancel", Some(wrap(Message::Answer(false)))),
                     ]
@@ -345,7 +355,7 @@ impl BluetoothPage {
         )
         .padding([6, 10])
         .width(Length::Fill)
-        .style(theme::tile(cfg, d.connected))
+        .style(theme::choice(cfg, d.connected))
         .on_press_maybe((!d.connected && busy.is_none()).then(|| {
             wrap(Message::Connect {
                 device: d.path.clone(),
@@ -362,13 +372,20 @@ impl BluetoothPage {
             ));
         }
         if d.paired {
+            let forget = Message::AskForget(Some(d.path.clone()));
+            actions = actions.push(small_button(cfg, "Forget", busy.is_none().then(|| wrap(forget))));
+        }
+        if self.forgetting.as_ref() == Some(&d.path) {
             let forget = Message::Forget {
                 adapter: bt.adapter.clone(),
                 device: d.path.clone(),
             };
-            actions = actions.push(small_button(cfg, "Forget", busy.is_none().then(|| wrap(forget))));
+            let ask = ui::confirm_forget(cfg, wrap(forget), wrap(Message::AskForget(None)));
+            return column![main, ask].spacing(6).into();
         }
-        column![main, actions].spacing(6).into()
+        // Even an empty row of them would leave a gap.
+        let actions = (d.connected || d.paired).then_some(actions);
+        column![main].push(actions).spacing(6).into()
     }
 }
 

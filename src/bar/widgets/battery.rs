@@ -1,8 +1,8 @@
+use crate::bar::item::item;
 use crate::config::Config;
 use crate::format;
 use crate::services::battery::{self, Battery, State};
 use crate::theme;
-use iced::widget::mouse_area;
 use iced::{Element, Subscription};
 
 /// Nerd Font Material Design battery glyphs, 10% to 100%.
@@ -67,7 +67,7 @@ impl BatteryWidget {
         if low {
             label = label.color(cfg.colors.urgent);
         }
-        Some(mouse_area(label).on_press(Message::Clicked).into())
+        Some(item(label, Message::Clicked, cfg).into())
     }
 }
 

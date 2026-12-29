@@ -11,9 +11,11 @@ mod history;
 mod matching;
 
 use crate::app;
-use crate::config::Config;
+use crate::config::{Config, Position};
+use crate::fit::Fit;
 use crate::grow::{Grow, Origin};
 use crate::panel::Panel;
+use crate::pick::pick;
 use crate::services::apps::{self, App};
 use crate::theme;
 use history::History;
@@ -68,6 +70,8 @@ pub enum Message {
     Loaded(Vec<App>),
     Query(String),
     Move(i32),
+    /// The pointer moved to this result.
+    Point(usize),
     /// Launch the selected result, or the one at this index.
     Activate(Option<usize>),
     Scrolled(f32, f32),
@@ -146,6 +150,8 @@ impl Launcher {
                 self.selected = (self.selected as i32 + by).clamp(0, last) as usize;
                 return wrap(self.scroll_into_view());
             }
+            Message::Point(index) if index < self.results.len() => self.selected = index,
+            Message::Point(_) => {}
             Message::Scrolled(offset, height) => self.scroll = (offset, height),
             Message::Activate(index) => {
                 let i = index.unwrap_or(self.selected);
@@ -237,7 +243,8 @@ impl Launcher {
             .on_submit(Message::Activate(None))
             .padding([10, 14])
             .font(cfg.font())
-            .size(cfg.font.size * 1.3);
+            .size(cfg.font.size * 1.3)
+            .style(theme::field(cfg));
 
         let list: Element<'_, Message> = if self.results.is_empty() {
             let msg = match (self.loaded || !self.apps.is_empty(), self.query.is_empty()) {
@@ -249,29 +256,30 @@ impl Launcher {
                 .padding(12)
                 .into()
         } else {
-            scrollable(
+            theme::scroll(
+                cfg,
                 Column::with_children(
                     self.results
                         .iter()
                         .enumerate()
                         .map(|(i, &a)| self.row(cfg, &self.apps[a], i == self.selected, i)),
                 )
-                .spacing(ROW_SPACING)
-                .padding(iced::Padding::ZERO.right(10)),
+                .spacing(ROW_SPACING),
             )
             .id(list_id())
             .on_scroll(|v| Message::Scrolled(v.absolute_offset().y, v.bounds().height))
-            .height(Length::Fill)
             .into()
         };
 
         let content = container(column![search, list].spacing(12))
             .padding(14)
-            .width(Length::Fill)
-            .height(Length::Fill);
+            .width(Length::Fill);
         let style = theme::panel(cfg)(&theme::iced_theme(cfg));
-        Grow::new(content, Origin::Center, style)
-            .closing(self.panel.is_closing(id).then_some(Message::Gone(id)))
+        let panel =
+            Grow::new(content, Origin::Center, style).closing(self.panel.is_closing(id).then_some(Message::Gone(id)));
+        // From the top, so the search box stays put as results come and go.
+        Fit::new(panel, Position::Top, cfg.launcher.height as f32)
+            .on_outside(Message::Dismiss)
             .into()
     }
 
@@ -292,7 +300,7 @@ impl Launcher {
         let mut text = column![theme::label(a.name.as_str(), cfg)];
         if !a.description.is_empty() {
             let color = if selected {
-                cfg.colors.background
+                theme::on_accent(&cfg.colors)
             } else {
                 cfg.colors.muted
             };
@@ -302,13 +310,18 @@ impl Launcher {
                     .color(color),
             );
         }
-        button(row![icon, text].spacing(12).align_y(Alignment::Center))
-            .padding([6, 12])
-            .width(Length::Fill)
-            .height(ROW_HEIGHT)
-            .style(theme::tile(cfg, selected))
-            .on_press(Message::Activate(Some(index)))
-            .into()
+        let row = button(
+            row![icon, text]
+                .spacing(12)
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+        )
+        .padding([6, 12])
+        .width(Length::Fill)
+        .height(ROW_HEIGHT)
+        .style(theme::list_row(cfg, selected))
+        .on_press(Message::Activate(Some(index)));
+        pick(row, selected, Message::Point(index)).into()
     }
 }
 

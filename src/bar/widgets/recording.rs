@@ -1,6 +1,7 @@
+use crate::bar::item::item;
 use crate::config::Config;
-use crate::theme::{self, Pill};
-use iced::widget::{button, row};
+use crate::theme;
+use iced::widget::row;
 use iced::{Alignment, Element, Subscription, time};
 use std::time::{Duration, Instant};
 
@@ -33,13 +34,7 @@ impl RecordingWidget {
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        Some(
-            button(content)
-                .padding([2, 8])
-                .style(theme::pill(cfg, Pill::Empty))
-                .on_press(Message::Stop)
-                .into(),
-        )
+        Some(item(content, Message::Stop, cfg).into())
     }
 
     pub fn subscription(&self, recording: bool) -> Subscription<Message> {

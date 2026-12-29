@@ -1,3 +1,4 @@
+use crate::bar::item::item;
 use crate::config::Config;
 use crate::notifications::Notifications;
 use crate::theme;
@@ -41,8 +42,7 @@ impl NotificationsWidget {
             label = label.color(cfg.colors.muted);
         }
         Some(
-            mouse_area(label)
-                .on_press(Message::Clicked)
+            mouse_area(item(label, Message::Clicked, cfg))
                 .on_middle_press(Message::ToggleDnd)
                 .into(),
         )

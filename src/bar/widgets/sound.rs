@@ -1,3 +1,4 @@
+use crate::bar::item::item;
 use crate::config::Config;
 use crate::format;
 use crate::services::sound::{self, Audio, Device, Target};
@@ -90,8 +91,7 @@ impl SoundWidget {
             label = label.color(cfg.colors.muted);
         }
         Some(
-            mouse_area(label)
-                .on_press(Message::OpenTab)
+            mouse_area(item(label, Message::OpenTab, cfg))
                 .on_middle_press(Message::ToggleMute)
                 .on_scroll(Message::Scroll)
                 .into(),

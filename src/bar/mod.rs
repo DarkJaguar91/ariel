@@ -2,6 +2,7 @@
 //! the widgets themselves (`widgets/`). Other surfaces that grow widgets
 //! (lock screen, desktop) get their own `widgets/` folder, not this one.
 
+mod item;
 pub mod spot;
 pub mod widgets;
 

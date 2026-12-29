@@ -3,8 +3,8 @@
 use super::{Context, Message, ui};
 use crate::notifications::{Message as Notify, card};
 use crate::theme::{self, Pill};
-use iced::widget::{Column, Space, button, column, container, row, scrollable};
-use iced::{Alignment, Element, Length, Padding};
+use iced::widget::{Column, Space, button, column, container, row};
+use iced::{Alignment, Element, Length};
 
 const DND_ON: &str = "\u{f009b}";
 const DND_OFF: &str = "\u{f009a}";
@@ -38,7 +38,7 @@ pub fn view<'a>(ctx: &Context<'a>) -> Element<'a, Message> {
         );
     }
 
-    let mut page = column![top].spacing(12).height(Length::Fill);
+    let mut page = column![top].spacing(12);
     let off = if !cfg.notifications.enabled {
         Some("Turned off in the config")
     } else if !state.serving() {
@@ -51,11 +51,13 @@ pub fn view<'a>(ctx: &Context<'a>) -> Element<'a, Message> {
     }
     if state.items().len() == 0 {
         let empty = theme::label("No notifications", cfg).color(cfg.colors.muted);
-        return page.push(container(empty).center(Length::Fill)).into();
+        return page
+            .push(container(empty).center_x(Length::Fill).padding([90, 0]))
+            .into();
     }
     let cards = state
         .items()
         .map(|item| card::history(item, cfg).map(Message::Notifications));
-    page.push(scrollable(Column::with_children(cards).spacing(8).padding(Padding::ZERO.right(12))).height(Length::Fill))
+    page.push(theme::scroll(cfg, Column::with_children(cards).spacing(8)))
         .into()
 }

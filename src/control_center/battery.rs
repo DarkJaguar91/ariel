@@ -1,7 +1,7 @@
 //! Battery tab: charge, health and power stats, the charge limit, and the
 //! power profile.
 
-use super::ui::{self, card, heading, stat};
+use super::ui::{self, card, heading, heading_text, stat};
 use crate::config::Config;
 use crate::services::battery::{self, Details, Limit, State};
 use crate::services::power_profile::Profiles;
@@ -86,7 +86,11 @@ impl BatteryTab {
             State::Charging => "Charging",
             State::Discharging => "On battery",
             State::Full => "Fully charged",
-            State::NotCharging => "Plugged in, not charging",
+            State::NotCharging => match held_at(&d.limit, d.percent) {
+                // It's meant to stop there.
+                Some(end) => &format!("Plugged in, holding at {end}%"),
+                None => "Plugged in, not charging",
+            },
             State::Unknown => "Unknown",
         };
         let left = ui::duration(d.seconds_left.max(0) as u64);
@@ -99,11 +103,9 @@ impl BatteryTab {
         let summary = column![
             row![
                 theme::label(format!("{:.0}%", d.percent), cfg).size(cfg.font.size * 2.2),
-                column![
-                    theme::label(state, cfg),
-                    theme::label(left, cfg).color(cfg.colors.muted)
-                ]
-                .spacing(2),
+                column![theme::label(state.to_owned(), cfg)]
+                    .push((!left.is_empty()).then(|| theme::label(left, cfg).color(cfg.colors.muted)))
+                    .spacing(2),
             ]
             .spacing(14)
             .align_y(Alignment::Center),
@@ -125,26 +127,34 @@ impl BatteryTab {
             stat(cfg, "Energy", format!("{:.1} Wh", d.energy_wh)),
             stat(cfg, "Power", rate),
             stat(cfg, "Voltage", format!("{:.2} V", d.voltage)),
-            stat(cfg, "Cycles", d.cycles.map_or_else(|| "–".into(), |c| c.to_string())),
-            stat(cfg, "Type", d.technology.to_owned()),
-            stat(cfg, "Model", ui::truncate(&d.model, 28)),
         ]
+        // Not every battery counts them.
+        .push(d.cycles.map(|c| stat(cfg, "Cycles", c.to_string())))
+        .push(stat(cfg, "Type", d.technology.to_owned()))
+        .push(stat(cfg, "Model", ui::truncate(&d.model, 28)))
         .spacing(4);
 
+        // The slider doesn't start at 0, so its value is spelled out here and
+        // its ends are labelled.
+        let mut limit_title = row![heading(cfg, "Charge limit").width(Length::Fill)].align_y(Alignment::Center);
+        if let Limit::Asus { end } = &d.limit {
+            let value = self.limit_drag.unwrap_or(f32::from(*end)).clamp(LIMIT_MIN, 100.0);
+            limit_title = limit_title.push(theme::label(format!("Stops at {value:.0}%"), cfg));
+        }
         let limit: Element<'_, super::Message> = match &d.limit {
             Limit::Asus { end } => {
                 let value = self.limit_drag.unwrap_or(f32::from(*end)).clamp(LIMIT_MIN, 100.0);
+                let end = |v: f32| heading_text(cfg, format!("{v:.0}%"));
                 column![
                     row![
+                        end(LIMIT_MIN),
                         slider(LIMIT_MIN..=100.0, value, |v| super::Message::Battery(
                             Message::LimitDrag(v)
                         ))
                         .step(LIMIT_STEP)
                         .on_release(wrap(Message::LimitRelease))
                         .style(theme::slider(cfg)),
-                        theme::label(format!("{value:.0}%"), cfg)
-                            .width(44)
-                            .align_x(iced::alignment::Horizontal::Right),
+                        end(100.0),
                     ]
                     .spacing(12)
                     .align_y(Alignment::Center),
@@ -172,7 +182,7 @@ impl BatteryTab {
         let mut content = column![
             summary,
             card(cfg, stats),
-            card(cfg, column![heading(cfg, "Charge limit"), limit].spacing(8)),
+            card(cfg, column![limit_title, limit].spacing(8)),
         ]
         .spacing(10);
 
@@ -189,7 +199,7 @@ impl BatteryTab {
                 )
                 .padding([6, 8])
                 .width(Length::Fill)
-                .style(theme::tile(cfg, *name == p.active))
+                .style(theme::choice(cfg, *name == p.active))
                 .on_press(super::Message::SetProfile(name.clone()))
                 .into()
             }))
@@ -197,5 +207,30 @@ impl BatteryTab {
             content = content.push(card(cfg, column![heading(cfg, "Power profile"), buttons].spacing(8)));
         }
         content.into()
+    }
+}
+
+/// The charge limit, if that's why the battery isn't charging.
+fn held_at(limit: &Limit, percent: f64) -> Option<u32> {
+    let end = match limit {
+        Limit::Asus { end } => u32::from(*end),
+        Limit::UPower { enabled: true, end, .. } => *end,
+        _ => return None,
+    };
+    // It settles a little below the limit.
+    (end < 100 && percent + 2.0 >= f64::from(end)).then_some(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_when_the_limit_holds_it() {
+        assert_eq!(held_at(&Limit::Asus { end: 80 }, 80.0), Some(80));
+        assert_eq!(held_at(&Limit::Asus { end: 80 }, 78.4), Some(80));
+        assert_eq!(held_at(&Limit::Asus { end: 80 }, 60.0), None);
+        assert_eq!(held_at(&Limit::Asus { end: 100 }, 99.0), None);
+        assert_eq!(held_at(&Limit::Unsupported, 80.0), None);
     }
 }

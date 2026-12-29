@@ -12,7 +12,7 @@ pub const RADIUS: f32 = 8.0;
 /// As often as the levels change.
 const FRAME: Duration = Duration::from_millis(33);
 /// Faint enough that text keeps its contrast on the tallest bars.
-const OPACITY: f32 = 0.28;
+const OPACITY: f32 = 0.18;
 /// Keeps the bars off the rounded corners.
 const INSET: f32 = 5.0;
 const GAP: f32 = 1.5;

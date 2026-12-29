@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::control_center::ui::{self, card, heading};
 use crate::services::wifi::{self, Network, Security, Wifi};
 use crate::theme;
-use iced::widget::{Column, Id, button, column, operation, row, scrollable, text_input};
+use iced::widget::{Column, Id, button, column, operation, row, text_input};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,9 @@ const WIFI_ON: &str = "\u{f05a9}";
 const WIFI_OFF: &str = "\u{f05aa}";
 const LOCK: &str = "\u{f033e}";
 const REFRESH: &str = "\u{f0450}";
+
+/// The same with and without a second line, so the list reads evenly.
+const ROW_HEIGHT: f32 = 44.0;
 
 fn password_id() -> Id {
     Id::new("wifi-password")
@@ -38,6 +41,8 @@ pub struct WifiTab {
     /// Secured network waiting for a password.
     asking: Option<String>,
     password: String,
+    /// Network whose "Forget" was pressed, until that's confirmed.
+    forgetting: Option<String>,
     /// SSID being connected to.
     connecting: Option<String>,
     error: Option<String>,
@@ -56,6 +61,8 @@ pub enum Message {
     Cancel,
     Connected(String, Result<(), String>),
     Disconnect,
+    /// Ask before forgetting this network; `None` to keep it after all.
+    AskForget(Option<String>),
     Forget(String),
     Done(Result<(), String>),
 }
@@ -72,6 +79,7 @@ impl WifiTab {
     pub(super) fn stop(&mut self) {
         self.asking = None;
         self.password.clear();
+        self.forgetting = None;
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -154,7 +162,11 @@ impl WifiTab {
                     return Task::perform(wifi::disconnect(w.device.clone()), Message::Done);
                 }
             }
-            Message::Forget(saved) => return Task::perform(wifi::forget(saved), Message::Done),
+            Message::AskForget(ssid) => self.forgetting = ssid,
+            Message::Forget(saved) => {
+                self.forgetting = None;
+                return Task::perform(wifi::forget(saved), Message::Done);
+            }
             Message::Done(Err(e)) => self.error = Some(e),
             Message::Done(Ok(())) => {}
         }
@@ -236,7 +248,10 @@ impl WifiTab {
             list.into()
         };
         content
-            .push(scrollable(card(cfg, column![heading(cfg, title), networks].spacing(8))).height(Length::Fill))
+            .push(theme::scroll(
+                cfg,
+                card(cfg, column![heading(cfg, title), networks].spacing(8)),
+            ))
             .into()
     }
 
@@ -246,7 +261,8 @@ impl WifiTab {
             (_, Some(_), _) => "Saved",
             (_, None, Security::Open) => "Open",
             (_, None, Security::Enterprise) => "Enterprise",
-            (_, None, _) => "Secured",
+            // The lock says so.
+            (_, None, _) => "",
         };
         let connecting = self.connecting.as_deref() == Some(n.ssid.as_str());
         let status = if connecting { "Connecting…" } else { status };
@@ -254,27 +270,41 @@ impl WifiTab {
         let main = button(
             row![
                 ui::icon(cfg, crate::format::level_icon(SIGNAL, f64::from(n.strength))),
-                column![
-                    theme::label(ui::truncate(&n.ssid, 28), cfg),
-                    theme::label(status, cfg).size(cfg.font.size * 0.85),
-                ]
-                .width(Length::Fill),
+                column![theme::label(ui::truncate(&n.ssid, 28), cfg)]
+                    .push((!status.is_empty()).then(|| theme::label(status, cfg).size(cfg.font.size * 0.85)))
+                    .width(Length::Fill),
                 ui::icon(cfg, lock).size(cfg.font.size),
             ]
             .spacing(10)
+            .height(Length::Fill)
             .align_y(Alignment::Center),
         )
         .padding([6, 10])
         .width(Length::Fill)
-        .style(theme::tile(cfg, n.active))
+        .height(ROW_HEIGHT)
+        .style(theme::choice(cfg, n.active))
         .on_press_maybe((!n.active && !connecting).then(|| wrap(Message::Pick(n.ssid.clone()))));
 
         let mut item = column![main].spacing(6);
 
-        if n.active {
+        if let Some(saved) = n
+            .saved
+            .as_ref()
+            .filter(|_| self.forgetting.as_deref() == Some(n.ssid.as_str()))
+        {
+            item = item.push(ui::confirm_forget(
+                cfg,
+                wrap(Message::Forget(saved.clone())),
+                wrap(Message::AskForget(None)),
+            ));
+        } else if n.active {
             let mut actions = row![small_button(cfg, "Disconnect", wrap(Message::Disconnect))].spacing(6);
-            if let Some(saved) = &n.saved {
-                actions = actions.push(small_button(cfg, "Forget", wrap(Message::Forget(saved.clone()))));
+            if n.saved.is_some() {
+                actions = actions.push(small_button(
+                    cfg,
+                    "Forget",
+                    wrap(Message::AskForget(Some(n.ssid.clone()))),
+                ));
             }
             item = item.push(actions);
         } else if self.asking.as_deref() == Some(n.ssid.as_str()) {
@@ -287,15 +317,20 @@ impl WifiTab {
                         .on_submit(wrap(Message::Submit))
                         .padding([6, 10])
                         .font(cfg.font())
-                        .size(cfg.font.size),
+                        .size(cfg.font.size)
+                        .style(theme::field(cfg)),
                     small_button(cfg, "Connect", wrap(Message::Submit)),
                     small_button(cfg, "Cancel", wrap(Message::Cancel)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             );
-        } else if let Some(saved) = &n.saved {
-            item = item.push(row![small_button(cfg, "Forget", wrap(Message::Forget(saved.clone())))]);
+        } else if n.saved.is_some() {
+            item = item.push(row![small_button(
+                cfg,
+                "Forget",
+                wrap(Message::AskForget(Some(n.ssid.clone())))
+            )]);
         }
         item.into()
     }

@@ -242,7 +242,7 @@ pub fn preview_in_child(
 }
 
 /// Bump when schemes are made differently, so cached ones aren't used.
-const SCHEME_VERSION: u32 = 1;
+const SCHEME_VERSION: u32 = 3;
 
 fn scheme_path(src: &Path) -> PathBuf {
     let key = key(src, SCHEME_VERSION, 0, WallpaperFit::Cover);

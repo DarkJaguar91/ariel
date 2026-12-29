@@ -1,7 +1,7 @@
+use crate::bar::item::item;
 use crate::config::Config;
-use crate::theme::{self, Pill};
+use crate::theme;
 use iced::Element;
-use iced::widget::button;
 
 /// Nerd Font "tune" glyph.
 const ICON: &str = "\u{f062e}";
@@ -18,10 +18,6 @@ pub enum Message {
 
 impl ControlCenterButton {
     pub fn view(&self, cfg: &Config) -> Element<'_, Message> {
-        button(theme::label(ICON, cfg))
-            .padding([2, 8])
-            .style(theme::pill(cfg, Pill::Empty))
-            .on_press(Message::Toggle)
-            .into()
+        item(theme::label(ICON, cfg), Message::Toggle, cfg).into()
     }
 }

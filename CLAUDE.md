@@ -7,13 +7,13 @@ A lightweight Wayland desktop shell for the **umbriel** compositor, written in R
 System libraries (wayland, libxkbcommon, vulkan-loader, libGL) come from the flake dev shell, so build inside it:
 
 ```sh
-nix develop path:. -c cargo build
-nix develop path:. -c cargo run      # runs alongside Noctalia; Ctrl-C to stop
-nix develop path:. -c cargo test
-nix build path:.                     # Nix package (rpath patched for dlopen'd libs)
+nix develop -c cargo build
+nix develop -c cargo run      # runs alongside Noctalia; Ctrl-C to stop
+nix develop -c cargo test
+nix build                            # Nix package (rpath patched for dlopen'd libs)
 ```
 
-`path:.` makes Nix read untracked files too. Without it, flakes only see files git tracks.
+**Never use `path:.` with any nix command** (`develop`, `build`, `flake check`): it ignores `.gitignore` and copies the whole folder into the Nix store, `target/` (~18 GB) included, each time something changed. That filled the disk (267 copies, 2026-12-28). Plain `nix develop` / `nix build` copy only files git tracks: cargo in the dev shell still sees untracked files, but `git add -N <file>` new ones before `nix build` or `nix flake check`.
 
 ## Architecture
 
@@ -25,6 +25,7 @@ src/
 ├── bar/               the top bar
 │   ├── mod.rs         layer-shell surface settings + left/center/right layout
 │   ├── spot.rs        wraps every bar widget: reports a press's widget position (`Message::BarPressed`) before the widget's own message
+│   ├── item.rs        `item()`: the button every clickable bar widget sits in (hover highlight, full bar height to aim at)
 │   └── widgets/       one file per bar widget
 │       ├── mod.rs     Kind enum (widget names used in config)
 │       ├── clock.rs, workspaces.rs, launcher_button.rs
@@ -38,6 +39,8 @@ src/
 │   ├── watch.rs       inotify watcher on the config DIRECTORY -> reload events
 │   └── color.rs       "#rrggbb[aa]" parser (+ tests)
 ├── grow.rs            popups growing in and shrinking out: from an edge, a bar widget or the middle (own widget: redraws only its surface)
+├── fit.rs             panels as tall as their content (own widget): either reports the height so the surface follows (control center), or leaves the surface and treats the empty part as outside (launcher, clipboard)
+├── pick.rs            list rows selected by pointing at them (own widget); a resting pointer doesn't count
 ├── panel.rs           surfaces of a keyboard panel (control center, launcher, clipboard): open, close with its way out, backdrop
 ├── backdrop.rs        invisible full-screen click catcher under popups
 ├── launcher/          app launcher (mod.rs) + ranking (matching.rs) + launch history/frecency (history.rs)
@@ -52,6 +55,7 @@ src/
 ├── ipc/               `ariel msg <cmd>` client + socket server ($XDG_RUNTIME_DIR/ariel-$WAYLAND_DISPLAY.sock)
 ├── control_center/    tabbed panel (on_demand overlay), one file per tab
 │   ├── mod.rs         Tab enum (name/icon/height), state, open/select/close, rail
+│   ├── graph.rs       filled line graph (CPU history), a hand-built mesh
 │   ├── ui.rs          shared bits: tile, slider_row, stat, meter, card, truncate
 │   ├── overview.rs    toggles, volume/brightness, current player
 │   ├── connections/   one tab, two pages (`Tab::Connections(Page)`), switch at the top
@@ -101,6 +105,9 @@ src/
 - **Larger features get their own folder** (`src/osd/`, `src/launcher/`, `src/lock/`, `src/notifications/`, …). Never pile code into `main.rs` or `app.rs`.
 - To add a bar widget: create the file, add a variant to `bar::widgets::Kind`, add a match arm in `bar::widget()`, add a field + `Message` variant in `app.rs`, and document the name in `config.example.toml`.
 - Use `theme::label()` / `theme::pill()` for text and styling so everything follows the config's colours and font.
+- Solid accent (`theme::tile`) is only for things that are on or off. The chosen one of several (page, device, network, power profile) uses the quieter `theme::choice`, the rail `Pill::Here`. Text on the accent is `theme::on_accent` (the background colour is see-through).
+- Lists scroll with `theme::scroll` (thin bar, takes room only when there's something to scroll), text fields use `theme::field`, rows of a list with a selection `theme::list_row` + `pick`.
+- Clickable bar widgets go in `bar::item::item`; add `mouse_area` around it for scrolling and middle-click.
 - Status widgets' `view` returns `Option<Element>`; `None` (no battery, service down) makes the bar skip them with no gap. Their subscriptions only run when the widget is in the layout (`Bar::uses`).
 - D-Bus services use `services::dbus::watch(sender, snapshot)`: they re-read a full snapshot after each debounced burst of signals instead of merging partial `PropertiesChanged` data. Same idea as umbriel's snapshot events.
 - Icons are Nerd Font Material Design glyphs (`\u{f0xxx}`) as consts in each widget file.
@@ -113,7 +120,7 @@ src/
 - Launcher and clipboard grow from the middle, notification popups from their screen edge, the OSD out of the bar's middle (`osd.position = "bar"`), all with `Grow`. For panels, `is_open()` is false while closing; use `owns(id)` to draw. The OSD grows back if shown again while shrinking.
 - A notification popup that ends moves to `leaving` (a copy) until it has shrunk; its surface only gets smaller after that. Its progress is a `Motion` kept in the popup, not in iced's tree: `keyed::Column` matches children by a guess that's wrong for appending, and moved the animation to another card.
 - xdg popups with a grab were considered for click-away, but a keybind-opened popup has no fresh input serial (the compositor dismisses it at once) and popups can't resize per tab.
-- Control center tabs: add a variant to `Tab` (name, title, icon, height), a file with state + `Message` + `update` + `view`, a `Message::<Tab>` wrapper, and an arm in `enter()` if it loads data on show. Each tab has its own height; switching sends `SizeChange`. Every status widget with a tab opens it on click (network, sound, performance, battery); keep that true for new tabs.
+- Control center tabs: add a variant to `Tab` (name, title, icon, height), a file with state + `Message` + `update` + `view`, a `Message::<Tab>` wrapper, and an arm in `enter()` if it loads data on show. The panel is as tall as its content (`Fit`, up to `MAX_HEIGHT`), so nothing in a tab may have `height(Fill)`, scrollables included. `Tab::height` is only the first guess; the last real height is remembered per tab. Every status widget with a tab opens it on click (network, sound, performance, battery); keep that true for new tabs.
 - Popups that need state from bar widgets get it through getters (`sound.sink()`, `network.status()`, `bluetooth.state()`), not copies. Network/bluetooth backends run when the bar uses `control-center`, even if their widgets aren't in the bar.
 - The OSD surface only exists while visible: `Osd::show` opens it on the focused workspace's output and starts a timer; a `generation` counter stops stale timers from closing a refreshed OSD.
 - `iced_layershell::daemon` starts with no windows. `App::sync_bars` opens a bar per enabled output (`NewLayerShell` with `OutputOption::OutputName`) from umbriel's `outputs` snapshot/event, and closes bars whose output disappears.
@@ -160,6 +167,7 @@ Docs live in umbriel's source: `docs/user/ipc.md`. Find the source with `nix fla
 ## Colours
 - `cfg.colors` is what views use; `cfg.palette` is `[colors]` as written. `Config::resolve_colors` merges: set by hand > wallpaper scheme > defaults. Call it after changing either.
 - The scheme takes hue and strength from the picture, but lightness is fixed per role (OKLCH), so contrast holds for any wallpaper (tested for every hue). Dark schemes only.
+- A grey picture with one strong colour in it (`scheme::detail`: at least 0.2% of the pixels, nearly all one hue) keeps grey backgrounds and takes its accent from that colour.
 - It follows the focused output's wallpaper, checked only when a wallpaper changes, not when focus moves.
 - Made in a child (`ariel __cache scheme`), cached in `~/.cache/ariel/wallpaper/schemes/` by file; bump `SCHEME_VERSION` when changing how schemes are made. `last.json` colours the first frames after a start, and the lock screen.
 - umbriel gets the whole `colors` table as one runtime override (`config-set`; one reload). It replaces the table, so every key has to be in it. Its files aren't touched; `config-unset` gives its own colours back. Sent again when umbriel restarts.
@@ -249,6 +257,7 @@ Ideas: popups via iced_layershell `NewPopUp`.
 - Hotplug: the bar for a newly connected output can open on another output (seen with virtual outputs, 2026-12-28). `sync_bars` runs on umbriel's `outputs` event, sometimes before layershellev has the new `wl_output`'s name in `xdg_info_cache`; `OutputOption::OutputName` then resolves to `None` and the compositor picks.
 
 ## Unverified so far
+- UI pass of 2026-12-28 (quieter highlights, bar hover, fitted panel heights, CPU graph, weather rows, forget confirmation, accent from a detail): checked in a nested umbriel with the bar at the top and bottom. Launcher and clipboard (fitted height, pointing, wheel, keys with a resting pointer, clicking the empty part) and the sound tab's streams were checked there too. Not checked: the lock screen's new text field, the panel's height with players or many notifications, confirming a forget, dragging the charge limit.
 - Calendar and weather: checked in a nested umbriel against the real service (metric/24 h, imperial/12 h, a region, an unknown place, turned off, paging). Not checked: going offline with old weather shown, after sleep, the timezone's city live (only its unit test).
 - Control center at the clicked widget, and growing: checked in a nested umbriel with virtual clicks (left, middle and right of the bar, top and bottom bar, a bar on an unfocused output). Not checked: the media widget itself, the real screen's scale. The first virtual click in a nested session is lost (older builds too), so click once before testing.
 - Gapless wallpaper changes: every frame checked in a nested umbriel at 2880×1800, scale 1.33 (pictures and videos, from the selector and from config edits, Enter pressed at once). Not checked: several outputs, slideshows, `contain` fit.

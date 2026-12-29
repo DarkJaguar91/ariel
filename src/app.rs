@@ -276,6 +276,10 @@ impl App {
             Message::Performance(performance::Message::Clicked) => self.open_from_bar(control_center::Tab::Performance),
             Message::Performance(msg) => {
                 self.performance.update(msg, &self.config);
+                if let Some(cpu) = self.performance.cpu() {
+                    let seconds = self.config.performance.interval.max(1) as usize;
+                    self.control_center.cpu_sampled(cpu, seconds);
+                }
                 Task::none()
             }
             Message::Media(media::Message::Clicked) => self.open_from_bar(control_center::Tab::Media),

@@ -1,7 +1,7 @@
+use crate::bar::item::item;
 use crate::config::Config;
 use crate::theme;
 use chrono::{DateTime, Local};
-use iced::widget::mouse_area;
 use iced::{Element, Subscription, time};
 use std::fmt::Write;
 use std::time::Duration;
@@ -40,6 +40,6 @@ impl Clock {
         if write!(out, "{}", self.now.format(&cfg.clock.format)).is_err() {
             out = format!("bad clock format: {}", cfg.clock.format);
         }
-        mouse_area(theme::label(out, cfg)).on_press(Message::Clicked).into()
+        item(theme::label(out, cfg), Message::Clicked, cfg).into()
     }
 }

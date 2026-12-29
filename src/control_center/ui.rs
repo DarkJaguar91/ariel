@@ -3,7 +3,7 @@
 use super::Message;
 use crate::config::Config;
 use crate::theme;
-use iced::widget::{Text, button, column, container, progress_bar, row, text};
+use iced::widget::{Column, Row, Space, Text, button, column, container, progress_bar, row, text};
 use iced::{Alignment, Background, Border, Element, Length};
 
 pub fn icon<'a>(cfg: &Config, glyph: &'a str) -> Text<'a> {
@@ -13,6 +13,13 @@ pub fn icon<'a>(cfg: &Config, glyph: &'a str) -> Text<'a> {
 /// Section heading, in the muted colour.
 pub fn heading<'a>(cfg: &Config, title: &'a str) -> Text<'a> {
     theme::label(title, cfg)
+        .size(cfg.font.size * 0.85)
+        .color(cfg.colors.muted)
+}
+
+/// `heading` for text made on the spot.
+pub fn heading_text<'a>(cfg: &Config, text: String) -> iced::widget::Text<'a> {
+    theme::label(text, cfg)
         .size(cfg.font.size * 0.85)
         .color(cfg.colors.muted)
 }
@@ -28,13 +35,15 @@ pub fn tile<'a>(
 ) -> Element<'a, Message> {
     button(
         row![
-            icon(cfg, glyph),
+            // The glyphs differ in width; the names should line up.
+            icon(cfg, glyph).width(24).center(),
             column![
                 theme::label(name, cfg),
-                theme::label(truncate(&detail, 16), cfg).size(cfg.font.size * 0.85)
+                theme::label(truncate(&detail, 19), cfg).size(cfg.font.size * 0.85)
             ],
         ]
         .spacing(10)
+        .height(Length::Fill)
         .align_y(Alignment::Center),
     )
     .padding([8, 12])
@@ -87,21 +96,6 @@ pub fn meter<'a, M: 'a>(cfg: &Config, percent: f32, urgent: bool) -> Element<'a,
         .into()
 }
 
-/// Vertical meter `height` px tall, for per-core and history bars.
-pub fn column_meter<'a>(cfg: &Config, percent: f32, width: f32, height: f32) -> Element<'a, Message> {
-    let c = cfg.colors.clone();
-    progress_bar(0.0..=100.0, percent.clamp(0.0, 100.0))
-        .vertical()
-        .girth(width)
-        .length(height)
-        .style(move |_| progress_bar::Style {
-            background: Background::Color(c.surface),
-            bar: Background::Color(c.accent),
-            border: Border::default().rounded(2),
-        })
-        .into()
-}
-
 /// A rounded card around a group of controls.
 pub fn card<'a>(cfg: &Config, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let surface = cfg.colors.surface;
@@ -113,6 +107,49 @@ pub fn card<'a>(cfg: &Config, content: impl Into<Element<'a, Message>>) -> Eleme
             ..container::Style::default()
         })
         .into()
+}
+
+/// Shown in place of a "Forget" button once it's pressed.
+pub fn confirm_forget<'a>(cfg: &Config, forget: Message, keep: Message) -> Element<'a, Message> {
+    let answer = |label: &'a str, press| {
+        button(theme::label(label, cfg).size(cfg.font.size * 0.9))
+            .padding([5, 10])
+            .style(theme::tile(cfg, false))
+            .on_press(press)
+    };
+    row![
+        theme::label("Forget it?", cfg).size(cfg.font.size * 0.9),
+        answer("Forget", forget),
+        answer("Keep", keep),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// One small square per value (0–100), more accent the higher it is.
+pub fn heat<'a>(cfg: &Config, values: &[f64]) -> Element<'a, Message> {
+    const PER_ROW: usize = 16;
+    let (idle, busy) = (cfg.colors.surface, cfg.colors.accent);
+    let cell = |v: &f64| {
+        // Brings out differences between small loads, a little.
+        let color = theme::mix(idle, busy, (*v as f32 / 100.0).clamp(0.0, 1.0).powf(0.8));
+        container(Space::new().height(10))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color)),
+                border: Border::default().rounded(3),
+                ..container::Style::default()
+            })
+    };
+    let rows = values.chunks(PER_ROW).map(|chunk| {
+        // Short rows keep their cells the same size.
+        let blank = (chunk.len()..PER_ROW.min(values.len())).map(|_| Space::new().width(Length::Fill).into());
+        Row::with_children(chunk.iter().map(|v| cell(v).into()).chain(blank))
+            .spacing(3)
+            .into()
+    });
+    Column::with_children(rows).spacing(3).into()
 }
 
 pub fn profile_label(profile: &str) -> (&'static str, &'static str) {

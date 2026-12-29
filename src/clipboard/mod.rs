@@ -8,9 +8,11 @@
 mod history;
 
 use crate::app;
-use crate::config::Config;
+use crate::config::{Config, Position};
+use crate::fit::Fit;
 use crate::grow::{Grow, Origin};
 use crate::panel::Panel;
+use crate::pick::pick;
 use crate::services::clipboard::{self as service, Content};
 use crate::services::paste::{self, Shortcut};
 use crate::services::thumbnail::{self, Pixels};
@@ -31,6 +33,8 @@ const ROW_HEIGHT: f32 = 52.0;
 /// Rows of images, which show a picture.
 const IMAGE_ROW_HEIGHT: f32 = 88.0;
 const ROW_SPACING: f32 = 4.0;
+const PADDING: f32 = 14.0;
+const SPACING: f32 = 12.0;
 /// Longest side of a thumbnail, in pixels.
 const THUMBNAIL: u32 = 240;
 
@@ -73,6 +77,8 @@ pub enum Message {
     Opened(window::Id),
     Query(String),
     Move(i32),
+    /// The pointer moved to this row.
+    Point(usize),
     /// Paste this entry, or the selected one.
     Activate(Option<u64>),
     /// Forget this entry, or the selected one.
@@ -160,6 +166,10 @@ impl Clipboard {
                 self.selected = self.selected.saturating_add_signed(by as isize);
                 self.keep_selection();
                 return wrap(self.scroll_into_view());
+            }
+            Message::Point(index) => {
+                self.selected = index;
+                self.keep_selection();
             }
             Message::Scrolled(offset, height) => self.scroll = (offset, height),
             Message::Activate(id) => {
@@ -294,7 +304,8 @@ impl Clipboard {
             .on_submit(Message::Activate(None))
             .padding([10, 14])
             .font(cfg.font())
-            .size(cfg.font.size * 1.3);
+            .size(cfg.font.size * 1.3)
+            .style(theme::field(cfg));
 
         let list: Element<'_, Message> = if self.results.is_empty() {
             let msg = match (cfg.clipboard.enabled, self.history.is_empty()) {
@@ -304,25 +315,26 @@ impl Clipboard {
             };
             container(theme::label(msg, cfg).color(cfg.colors.muted))
                 .padding(12)
-                .height(Length::Fill)
                 .into()
         } else {
-            let rows = self
-                .entries()
-                .enumerate()
-                .map(|(i, e)| entry_row(cfg, e, i == self.selected));
-            scrollable(
-                Column::with_children(rows)
-                    .spacing(ROW_SPACING)
-                    .padding(iced::Padding::ZERO.right(10)),
-            )
-            .id(list_id())
-            .on_scroll(|v| Message::Scrolled(v.absolute_offset().y, v.bounds().height))
-            .height(Length::Fill)
-            .into()
+            let rows = self.entries().enumerate().map(|(i, e)| {
+                pick(
+                    entry_row(cfg, e, i == self.selected),
+                    i == self.selected,
+                    Message::Point(i),
+                )
+                .into()
+            });
+            let list = theme::scroll(cfg, Column::with_children(rows).spacing(ROW_SPACING))
+                .id(list_id())
+                .on_scroll(|v| Message::Scrolled(v.absolute_offset().y, v.bounds().height));
+            // Leaves room for the line below it.
+            container(list)
+                .max_height(cfg.clipboard.height as f32 - around_list(cfg.font.size))
+                .into()
         };
 
-        let mut page = column![search, list].spacing(12);
+        let mut page = column![search, list].spacing(SPACING);
         if !self.history.is_empty() {
             let hint = if cfg.clipboard.paste {
                 "Enter pastes · Shift+Delete removes"
@@ -338,12 +350,24 @@ impl Clipboard {
                 .on_press(Message::Clear);
             page = page.push(row![hint, Space::new().width(Length::Fill), clear].align_y(Alignment::Center));
         }
-        let content = container(page).padding(14).width(Length::Fill).height(Length::Fill);
+        let content = container(page).padding(PADDING).width(Length::Fill);
         let style = theme::panel(cfg)(&theme::iced_theme(cfg));
-        Grow::new(content, Origin::Center, style)
-            .closing(self.panel.is_closing(id).then_some(Message::Gone(id)))
+        let panel =
+            Grow::new(content, Origin::Center, style).closing(self.panel.is_closing(id).then_some(Message::Gone(id)));
+        // From the top, so the search box stays put as entries come and go.
+        Fit::new(panel, Position::Top, cfg.clipboard.height as f32)
+            .on_outside(Message::Dismiss)
             .into()
     }
+}
+
+/// Height of everything but the list: padding, search box, last line and
+/// the gaps between them. A little generous.
+fn around_list(font: f32) -> f32 {
+    let line = 1.3;
+    let search = 20.0 + font * 1.3 * line;
+    let last = 8.0 + font * line;
+    2.0 * PADDING + search + last + 2.0 * SPACING + 2.0
 }
 
 fn row_height(e: &Entry) -> f32 {
@@ -355,7 +379,7 @@ fn row_height(e: &Entry) -> f32 {
 
 fn entry_row<'a>(cfg: &'a Config, e: &'a Entry, selected: bool) -> Element<'a, Message> {
     let muted = if selected {
-        cfg.colors.background
+        theme::on_accent(&cfg.colors)
     } else {
         cfg.colors.muted
     };
@@ -390,7 +414,7 @@ fn entry_row<'a>(cfg: &'a Config, e: &'a Entry, selected: bool) -> Element<'a, M
     .padding([6, 12])
     .width(Length::Fill)
     .height(row_height(e))
-    .style(theme::tile(cfg, selected))
+    .style(theme::list_row(cfg, selected))
     .on_press(Message::Activate(Some(e.id)))
     .into()
 }

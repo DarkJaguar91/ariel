@@ -2,7 +2,7 @@
 //! to page through. The weather is fetched only while the tab is open, and
 //! kept for a while.
 
-use super::ui::{self, card, heading};
+use super::ui::{self, card, heading, heading_text};
 use crate::config::{Config, Units, WeekStart};
 use crate::services::weather::{self, Sky, Weather};
 use crate::theme;
@@ -26,6 +26,8 @@ const PREVIOUS: &str = "\u{f0141}";
 const NEXT: &str = "\u{f0142}";
 const SUNRISE: &str = "\u{f059c}";
 const SUNSET: &str = "\u{f059b}";
+/// Before a chance of rain.
+const RAIN: &str = "\u{f058c}";
 const HUMIDITY: &str = "\u{f058e}";
 const WIND: &str = "\u{f059d}";
 
@@ -192,7 +194,7 @@ impl CalendarTab {
             // Below that it's noise.
             let text = chance
                 .filter(|c| *c >= 10.0)
-                .map_or(String::new(), |c| format!("{c:.0}%"));
+                .map_or(String::new(), |c| format!("{RAIN} {c:.0}%"));
             theme::label(text, cfg).size(small).color(cfg.colors.accent)
         };
         let forecast = |top: String, icon: &'a str, lines: Row<'a, super::Message>, chance| {
@@ -220,7 +222,13 @@ impl CalendarTab {
             forecast(d.date.format("%a").to_string(), glyph(d.sky, true), lines, d.rain)
         });
 
-        column![place, now, details, Row::with_children(hours), Row::with_children(days)]
+        let surface = cfg.colors.surface;
+        let line = container(Space::new().height(1))
+            .width(Length::Fill)
+            .style(move |_| container::background(surface));
+        // The days stand apart from the hours; their rows look alike.
+        let forecasts = column![Row::with_children(hours), line, Row::with_children(days)].spacing(12);
+        column![place, now, details, forecasts]
             .spacing(10)
             .height(WEATHER_HEIGHT)
             .into()
@@ -262,22 +270,16 @@ impl CalendarTab {
 }
 
 /// Room for all of the weather, so nothing moves when it arrives.
-const WEATHER_HEIGHT: f32 = 262.0;
-pub const HEIGHT: u32 = 586;
+const WEATHER_HEIGHT: f32 = 277.0;
+pub const HEIGHT: u32 = 601;
 /// Without the weather; the rail needs this much.
 pub const HEIGHT_CALENDAR: u32 = 370;
-
-fn heading_text<'a>(cfg: &Config, text: String) -> iced::widget::Text<'a> {
-    theme::label(text, cfg)
-        .size(cfg.font.size * 0.85)
-        .color(cfg.colors.muted)
-}
 
 fn day_cell<'a>(cfg: &Config, date: NaiveDate, month: NaiveDate, today: NaiveDate) -> Element<'a, super::Message> {
     let c = &cfg.colors;
     let accent = c.accent;
     let color = match (date == today, date.month() == month.month()) {
-        (true, _) => c.background,
+        (true, _) => theme::on_accent(c),
         (_, true) => c.foreground,
         (_, false) => c.muted,
     };

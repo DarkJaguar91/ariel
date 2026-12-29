@@ -8,8 +8,8 @@ use crate::services::artwork;
 use crate::services::mpris::{self, Action, Player};
 use crate::services::thumbnail::Pixels;
 use crate::theme;
-use iced::widget::{Column, button, column, container, image, row, scrollable, slider, text};
-use iced::{Alignment, Background, Border, ContentFit, Element, Length, Padding, Task};
+use iced::widget::{Column, button, column, container, image, row, slider, text};
+use iced::{Alignment, Background, Border, ContentFit, Element, Length, Task};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -105,19 +105,14 @@ impl MediaTab {
     pub fn view<'a>(&'a self, cfg: &'a Config, players: &'a [Player]) -> Element<'a, super::Message> {
         if players.is_empty() {
             return container(theme::label("Nothing playing", cfg).color(cfg.colors.muted))
-                .center(Length::Fill)
+                .center_x(Length::Fill)
+                .padding([110, 0])
                 .into();
         }
         let cards = players
             .iter()
             .map(|p| card(cfg, self.player(cfg, p).map(super::Message::Media)));
-        scrollable(
-            Column::with_children(cards)
-                .spacing(10)
-                .padding(Padding::ZERO.right(12)),
-        )
-        .height(Length::Fill)
-        .into()
+        theme::scroll(cfg, Column::with_children(cards).spacing(10)).into()
     }
 
     fn player<'a>(&'a self, cfg: &'a Config, p: &'a Player) -> Element<'a, Message> {

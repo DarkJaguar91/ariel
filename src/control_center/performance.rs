@@ -1,23 +1,31 @@
 //! Performance tab: CPU (total, history, per core), memory, swap,
 //! temperatures, load and uptime. Sampled once a second while visible.
 
-use super::ui::{self, card, heading, stat};
+use super::graph::{self, Graph};
+use super::ui::{self, card, heading, heading_text, stat};
 use crate::config::Config;
 use crate::services::performance::{self as perf, CpuTimes, Memory};
 use crate::theme;
 use iced::widget::{Row, column, row, text};
 use iced::{Alignment, Element, Length};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// Seconds of CPU history in the graph.
 const HISTORY: usize = 60;
+/// History older than this would leave a gap before what's added next.
+const STALE: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 pub struct Performance {
     last: Vec<CpuTimes>,
     total: f64,
     cores: Vec<f64>,
+    /// One value a second. The bar's widget adds to it while this tab is
+    /// closed, so there's something to see when it opens.
     history: VecDeque<f64>,
+    /// When something was last added.
+    sampled: Option<Instant>,
     memory: Memory,
     temps: Vec<(String, f64)>,
     load: Option<[f64; 3]>,
@@ -35,6 +43,9 @@ impl Performance {
     /// something to diff against.
     pub fn start(&mut self) {
         self.last = CpuTimes::read_all();
+        if self.sampled.is_none_or(|t| t.elapsed() > STALE) {
+            self.history.clear();
+        }
         if self.model.is_none() {
             self.model = perf::cpu_model();
         }
@@ -49,15 +60,20 @@ impl Performance {
                     let usage: Vec<f64> = now.iter().zip(&self.last).map(|(n, l)| n.usage_since(*l)).collect();
                     self.total = usage[0];
                     self.cores = usage[1..].to_vec();
-                    self.history.push_back(self.total);
-                    while self.history.len() > HISTORY {
-                        self.history.pop_front();
-                    }
+                    self.sample(self.total, 1);
                 }
                 self.last = now;
                 self.read_slow();
             }
         }
+    }
+
+    /// CPU use over the last `seconds`.
+    pub fn sample(&mut self, percent: f64, seconds: usize) {
+        self.history.extend(std::iter::repeat_n(percent, seconds.min(HISTORY)));
+        let extra = self.history.len().saturating_sub(HISTORY);
+        self.history.drain(..extra);
+        self.sampled = Some(Instant::now());
     }
 
     fn read_slow(&mut self) {
@@ -70,30 +86,26 @@ impl Performance {
     pub fn view<'a>(&'a self, cfg: &'a Config) -> Element<'a, super::Message> {
         let big = |s: String| theme::label(s, cfg).size(cfg.font.size * 1.8);
 
-        // History: oldest on the left, padded with empty bars until full.
-        let pad = HISTORY.saturating_sub(self.history.len());
-        let history = Row::with_children(
-            std::iter::repeat_n(0.0, pad)
-                .chain(self.history.iter().copied())
-                .map(|v| ui::column_meter(cfg, v as f32, 3.0, 36.0)),
-        )
-        .spacing(1)
-        .align_y(Alignment::End);
-
-        let cores = Row::with_children(self.cores.iter().map(|v| ui::column_meter(cfg, *v as f32, 8.0, 28.0)))
-            .spacing(3)
-            .align_y(Alignment::End);
+        // Mostly idle would be a flat line at the bottom of 0–100.
+        let top = graph::scale(self.history.iter().copied());
+        let history = Graph::new(
+            self.history.iter().map(|v| (v / top) as f32).collect(),
+            HISTORY,
+            48.0,
+            cfg.colors.accent,
+        );
+        let scale = heading_text(cfg, format!("Last minute, up to {top:.0}%"));
 
         let model = self.model.as_deref().map(|m| ui::truncate(m, 40)).unwrap_or_default();
         let cpu = card(
             cfg,
             column![
-                heading(cfg, "CPU"),
+                row![heading(cfg, "CPU").width(Length::Fill), scale],
                 theme::label(model, cfg).size(cfg.font.size * 0.85),
                 row![big(format!("{:.0}%", self.total)).width(72), history]
                     .spacing(8)
                     .align_y(Alignment::Center),
-                cores,
+                ui::heat(cfg, &self.cores),
             ]
             .spacing(8),
         );
@@ -156,5 +168,21 @@ impl Performance {
         ]
         .spacing(10)
         .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_a_minute() {
+        let mut p = Performance::default();
+        p.sample(5.0, 3);
+        assert_eq!(p.history, [5.0, 5.0, 5.0]);
+        p.sample(7.0, 500);
+        p.sample(9.0, 1);
+        assert_eq!(p.history.len(), HISTORY);
+        assert_eq!((p.history[0], p.history[HISTORY - 1]), (7.0, 9.0));
     }
 }

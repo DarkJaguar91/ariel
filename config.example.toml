@@ -8,7 +8,7 @@
 position = "top"        # "top" or "bottom"
 height = 32
 padding = 8             # space between the bar's edges and its widgets
-spacing = 12            # space between widgets in a section
+spacing = 4             # space between widgets in a section, on top of their own padding
 # Widgets: "workspaces", "clock", "battery", "sound", "network", "bluetooth",
 # "performance", "control-center" (button that opens the panel), "launcher"
 # (button that opens the app launcher), "notifications" (bell with the unread

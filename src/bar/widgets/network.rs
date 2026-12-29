@@ -1,8 +1,8 @@
+use crate::bar::item::item;
 use crate::config::Config;
 use crate::format;
 use crate::services::network::{self, Network, Status};
 use crate::theme;
-use iced::widget::mouse_area;
 use iced::{Element, Subscription};
 
 /// Nerd Font Material Design wifi glyphs, weakest to strongest.
@@ -66,6 +66,6 @@ impl NetworkWidget {
         if matches!(net, Network::Disconnected | Network::Connecting) {
             label = label.color(cfg.colors.muted);
         }
-        Some(mouse_area(label).on_press(Message::Clicked).into())
+        Some(item(label, Message::Clicked, cfg).into())
     }
 }

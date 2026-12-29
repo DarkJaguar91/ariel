@@ -64,7 +64,7 @@
         };
       });
 
-      # `nix flake check path:.`: formatting and lints, plus the package build.
+      # `nix flake check`: formatting and lints, plus the package build.
       checks = forAll (pkgs: {
         package = self.packages.${pkgs.system}.default;
         fmt = pkgs.runCommand "ariel-fmt" { nativeBuildInputs = [ pkgs.cargo pkgs.rustfmt ]; } ''

@@ -5,7 +5,7 @@ use super::ui::{self, card, heading};
 use crate::config::Config;
 use crate::services::sound::{self, Audio, Device, Kind, Target};
 use crate::theme;
-use iced::widget::{Column, button, column, row, scrollable, slider};
+use iced::widget::{Column, button, column, row, slider};
 use iced::{Alignment, Element, Length};
 
 const SPEAKER: &str = "\u{f057e}";
@@ -59,14 +59,17 @@ impl SoundTab {
         } else {
             Column::with_children(audio.apps.iter().map(|a| {
                 let target = Target::App(a.index);
-                let name = match a.title.is_empty() {
-                    true => a.app.clone(),
-                    false => format!("{} · {}", a.app, a.title),
+                // What's playing tells streams of one app apart, so it comes
+                // first.
+                let (name, app) = match without_count(&a.title) {
+                    "" => (a.app.as_str(), None),
+                    title => (title, Some(a.app.as_str())),
                 };
+                let app = app.map(|app| heading(cfg, app));
                 column![
                     row![
                         ui::icon(cfg, APP).size(cfg.font.size),
-                        theme::label(ui::truncate(&name, 38), cfg)
+                        column![theme::label(ui::truncate(name, 38), cfg)].push(app)
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -79,17 +82,15 @@ impl SoundTab {
             .into()
         };
 
-        scrollable(
+        theme::scroll(
+            cfg,
             column![
                 card(cfg, column![heading(cfg, "Output"), output].spacing(8)),
                 card(cfg, column![heading(cfg, "Input"), input].spacing(8)),
                 card(cfg, column![heading(cfg, "Applications"), apps].spacing(8)),
             ]
-            .spacing(10)
-            // Room for the scrollbar.
-            .padding(iced::Padding::ZERO.right(10)),
+            .spacing(10),
         )
-        .height(Length::Fill)
         .into()
     }
 
@@ -121,7 +122,7 @@ impl SoundTab {
             )
             .padding([6, 10])
             .width(Length::Fill)
-            .style(theme::tile(cfg, selected))
+            .style(theme::choice(cfg, selected))
             .on_press_maybe((!selected).then(|| wrap(Message::SetDefault(kind, d.name.clone()))))
             .into()
         }))
@@ -154,10 +155,16 @@ impl SoundTab {
             _ => volume as f32,
         }
         .min(max);
-        let mute = button(ui::icon(cfg, if muted { off } else { on }).size(cfg.font.size * 1.3))
-            .padding([2, 6])
-            .style(theme::icon_button(cfg))
-            .on_press(wrap(Message::ToggleMute(target.clone())));
+        let mute = button(
+            // The glyphs differ in width; the sliders should line up.
+            ui::icon(cfg, if muted { off } else { on })
+                .size(cfg.font.size * 1.3)
+                .width(20)
+                .center(),
+        )
+        .padding([2, 6])
+        .style(theme::icon_button(cfg))
+        .on_press(wrap(Message::ToggleMute(target.clone())));
         let t = target.clone();
         row![
             mute,
@@ -176,6 +183,35 @@ impl SoundTab {
     }
 }
 
+/// "Song" for "(3) Song": browsers pass on page titles, which some sites
+/// start with a count of unread notifications.
+fn without_count(title: &str) -> &str {
+    let title = title.trim();
+    title
+        .strip_prefix('(')
+        .and_then(|t| t.split_once(") "))
+        .filter(|(count, _)| {
+            let digits = count.trim_end_matches('+');
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map_or(title, |(_, rest)| rest.trim_start())
+}
+
 fn wrap(m: Message) -> super::Message {
     super::Message::Sound(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_count;
+
+    #[test]
+    fn drops_unread_counts() {
+        assert_eq!(without_count("(240) I Played 100%"), "I Played 100%");
+        assert_eq!(without_count("(99+) Chat"), "Chat");
+        assert_eq!(without_count("(Live) Song"), "(Live) Song");
+        assert_eq!(without_count("() Song"), "() Song");
+        assert_eq!(without_count("(7)"), "(7)");
+        assert_eq!(without_count(""), "");
+    }
 }

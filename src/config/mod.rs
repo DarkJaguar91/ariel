@@ -53,7 +53,8 @@ pub struct Bar {
     pub height: u32,
     /// Space between the bar's edges and its outermost widgets.
     pub padding: u16,
-    /// Space between widgets within a section.
+    /// Space between widgets within a section, besides the padding that
+    /// clickable ones have of their own.
     pub spacing: u16,
     pub left: Vec<Kind>,
     pub center: Vec<Kind>,
@@ -66,7 +67,7 @@ impl Default for Bar {
             position: Position::Top,
             height: 32,
             padding: 8,
-            spacing: 12,
+            spacing: 4,
             left: vec![Kind::Launcher, Kind::Workspaces, Kind::Media],
             center: vec![Kind::Clock],
             right: vec![
